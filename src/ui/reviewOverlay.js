@@ -1,12 +1,12 @@
 import { buildFormulaInfo, getEntryTotal } from '../core/formula.js';
 import { formatNum } from '../core/math.js';
-import { getEntry, getItems, setCurrentIndex } from '../core/state.js';
+import { getEntry, getItems, setCurrentIndex, state } from '../core/state.js';
 import { sfx } from '../services/audio.js';
 
 /**
  * Full-screen Review & Submit overlay showing all items with quick jump-to-item navigation.
  */
-export function createReviewOverlay(dom, { onClose, onOpenWebhook, onOpenReset }) {
+export function createReviewOverlay(dom, { onClose, onOpenWebhook, onOpenReset, onOpenSettings }) {
   function isOpen() {
     return !dom.reviewOverlay.classList.contains('hidden');
   }
@@ -14,7 +14,8 @@ export function createReviewOverlay(dom, { onClose, onOpenWebhook, onOpenReset }
   function render() {
     const items = getItems();
     const confirmedCount = items.filter((item) => getEntry(item.id).touched).length;
-    dom.reviewSubtitle.textContent = `${confirmedCount} / ${items.length} items confirmed • Tap any row to jump`;
+    const sourceLabel = state.isLive && state.sourceSheet ? state.sourceSheet : 'Demo Mode';
+    dom.reviewSubtitle.textContent = `${confirmedCount} / ${items.length} confirmed • ${sourceLabel}`;
     dom.reviewList.textContent = '';
 
     items.forEach((item, idx) => {
@@ -46,7 +47,7 @@ export function createReviewOverlay(dom, { onClose, onOpenWebhook, onOpenReset }
         ? (typeof formulaInfo.sheetValue === 'string' && formulaInfo.sheetValue.startsWith('=')
             ? `Row ${item.row} • ${formulaInfo.sheetValue}`
             : `Row ${item.row} • Value ${formatNum(total)}`)
-        : `Row ${item.row} • Last: ${formatNum(item.prev)}`;
+        : `Row ${item.row} • Last week: ${formatNum(item.prev)}`;
 
       const rowBtn = document.createElement('button');
       rowBtn.type = 'button';
@@ -114,6 +115,7 @@ export function createReviewOverlay(dom, { onClose, onOpenWebhook, onOpenReset }
   }
 
   dom.btnCloseReview.addEventListener('click', close);
+  dom.btnOpenSettings.addEventListener('click', onOpenSettings);
   dom.btnOpenWebhook.addEventListener('click', onOpenWebhook);
   dom.btnOpenReset.addEventListener('click', onOpenReset);
 

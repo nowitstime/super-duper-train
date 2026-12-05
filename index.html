@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#09090b" />
-  <meta name="description" content="One-handed OLED supply inventory tally clicker PWA with customizable step increments and formula export." />
+  <meta name="description" content="One-handed OLED supply inventory tally clicker PWA with customizable step increments and two-way Google Sheets sync." />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Supply Tally" />
@@ -40,11 +40,16 @@
     <!-- ==================== ZONE 1: TOP ~32% READOUT ZONE ==================== -->
     <section class="zone-readout" aria-label="Current item readout">
 
-      <!-- Compact Top Bar: Category Badge, Sound Toggle, Item Progress Pill -->
+      <!-- Compact Top Bar: Category Badge (+ Demo pill when unconnected), Sound Toggle, Item Progress Pill -->
       <header class="top-bar">
-        <span id="category-badge" class="category-badge">
-          Birthday Party
-        </span>
+        <div class="top-bar__left">
+          <span id="category-badge" class="category-badge truncate">
+            Birthday Party
+          </span>
+          <button id="btn-demo-badge" type="button" aria-label="Configure Google Sheet connection" class="hw-btn demo-pill-btn hidden">
+            Demo
+          </button>
+        </div>
 
         <div class="top-bar__actions">
           <!-- Sound On/Off Toggle -->
@@ -68,12 +73,12 @@
         </div>
       </header>
 
-      <!-- Center Readout: Item Name, Subtitle, Giant Count, Live Formula -->
+      <!-- Center Readout: Item Name, Column B Hint / Subtitle, Giant Count, Live Formula -->
       <div class="readout-center">
         <h1 id="item-name" class="item-name">
           Bottled Water
         </h1>
-        <p id="item-subtitle" class="item-subtitle">
+        <p id="item-subtitle" class="item-subtitle truncate">
           Row 12 • Main +24 / Alt +1
         </p>
 
@@ -88,11 +93,11 @@
         </p>
       </div>
 
-      <!-- Compact One-Tap "Last month: {prev}" Pill -->
+      <!-- Compact One-Tap "Last week: {prev}" Pill -->
       <div class="readout-prev-wrap">
         <button id="btn-load-prev" type="button" class="hw-btn prev-pill-btn">
           <span class="prev-pill-btn__dot" aria-hidden="true"></span>
-          <span id="prev-pill-text">Last month: <strong>72</strong></span>
+          <span id="prev-pill-text">Last week: <strong>72</strong></span>
           <span class="prev-pill-btn__cta">Tap to load</span>
         </button>
       </div>
@@ -213,13 +218,21 @@
     <!-- ==================== OVERLAY 2: REVIEW & SUBMIT OVERLAY ==================== -->
     <div id="review-overlay" class="review-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="review-heading">
       <div class="review-header">
-        <div>
+        <div class="review-header__text">
           <h2 id="review-heading" class="review-title">Review Inventory</h2>
-          <p id="review-subtitle" class="review-subtitle">0 / 9 items confirmed</p>
+          <p id="review-subtitle" class="review-subtitle truncate">0 / 9 items confirmed</p>
         </div>
-        <button id="btn-close-review" type="button" class="hw-btn btn-back">
-          Back
-        </button>
+        <div class="review-header__actions">
+          <button id="btn-open-settings" type="button" aria-label="Google Sheets settings" class="hw-btn icon-pill-btn">
+            <svg class="icon-sm" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+          </button>
+          <button id="btn-close-review" type="button" class="hw-btn btn-back">
+            Back
+          </button>
+        </div>
       </div>
 
       <!-- Scrollable List of Items -->
@@ -228,10 +241,10 @@
       <!-- Footer Actions -->
       <div class="review-footer">
         <button id="btn-open-webhook" type="button" class="hw-btn btn-submit-full">
-          <svg class="icon-sm" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+          <svg class="icon-sm" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
           </svg>
-          <span>Submit &amp; Email Sheet</span>
+          <span>Create Weekly Sheet</span>
         </button>
         <button id="btn-open-reset" type="button" class="hw-btn btn-reset-full">
           Reset Counts
@@ -239,15 +252,15 @@
       </div>
     </div>
 
-    <!-- ==================== OVERLAY 3: WEBHOOK JSON PAYLOAD MODAL ==================== -->
+    <!-- ==================== OVERLAY 3: CREATE WEEKLY SHEET / SUBMIT MODAL ==================== -->
     <div id="webhook-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="webhook-heading">
       <div class="modal-card">
         <div class="modal-header">
           <div>
-            <h3 id="webhook-heading" class="modal-title">Apps Script Webhook</h3>
-            <p id="webhook-subtitle" class="modal-subtitle">Ready to POST to Google Sheets</p>
+            <h3 id="webhook-heading" class="modal-title">Create Weekly Sheet</h3>
+            <p id="webhook-subtitle" class="modal-subtitle">Ready to sync to Google Sheets</p>
           </div>
-          <button id="btn-close-webhook" type="button" aria-label="Close webhook modal" class="hw-btn icon-close-btn">
+          <button id="btn-close-webhook" type="button" aria-label="Close submit modal" class="hw-btn icon-close-btn">
             <svg class="icon-md" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
@@ -255,27 +268,56 @@
         </div>
 
         <div class="modal-body no-scrollbar">
-          <div class="code-panel">
-            <div class="code-panel__bar">
-              <span class="code-panel__endpoint">POST /macros/s/.../exec</span>
-              <button id="btn-copy-json" type="button" class="code-panel__copy">
-                Copy JSON
-              </button>
+          <!-- Preview State -->
+          <div id="webhook-preview-view">
+            <div id="webhook-error" class="modal-alert modal-alert--error hidden" role="alert"></div>
+            <div class="code-panel">
+              <div class="code-panel__bar">
+                <span id="webhook-endpoint-label" class="code-panel__endpoint">POST /macros/s/.../exec</span>
+                <button id="btn-copy-json" type="button" class="code-panel__copy">
+                  Copy JSON
+                </button>
+              </div>
+              <pre id="webhook-json-code" class="code-panel__pre"></pre>
             </div>
-            <pre id="webhook-json-code" class="code-panel__pre"></pre>
+          </div>
+
+          <!-- Success State -->
+          <div id="webhook-success-view" class="submit-success hidden">
+            <div class="submit-success__icon" aria-hidden="true">
+              <svg class="icon-lg" fill="none" stroke="currentColor" stroke-width="2.6" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+              </svg>
+            </div>
+            <h4 id="webhook-success-title" class="submit-success__title">Sheet Created!</h4>
+            <p id="webhook-success-desc" class="submit-success__desc">
+              Next week's baseline is now saved and counts have rolled over to 0.
+            </p>
+            <a id="btn-open-created-sheet" href="#" target="_blank" rel="noopener noreferrer" class="hw-btn btn-open-sheet hidden">
+              <span id="open-sheet-label">Open Sheet</span>
+              <svg class="icon-xs" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+              </svg>
+            </a>
           </div>
         </div>
 
-        <div class="modal-footer">
+        <div id="webhook-footer-preview" class="modal-footer">
           <button id="btn-cancel-webhook" type="button" class="hw-btn btn-cancel">
             Cancel
           </button>
           <button id="btn-send-webhook" type="button" class="hw-btn btn-send">
-            <span id="send-webhook-label">Send &amp; Email Sheet</span>
+            <span id="send-webhook-label">Create Weekly Sheet</span>
             <svg id="send-webhook-spinner" class="hidden animate-spin icon-sm" fill="none" viewBox="0 0 24 24" aria-hidden="true">
               <circle opacity="0.25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
               <path opacity="0.75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
             </svg>
+          </button>
+        </div>
+
+        <div id="webhook-footer-success" class="modal-footer hidden">
+          <button id="btn-done-webhook" type="button" class="hw-btn btn-send">
+            Done
           </button>
         </div>
       </div>
@@ -296,6 +338,90 @@
           </button>
           <button id="btn-confirm-reset" type="button" class="hw-btn btn-danger">
             Reset Counts
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== OVERLAY 5: GOOGLE SHEETS SETTINGS MODAL ==================== -->
+    <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-heading">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <h3 id="settings-heading" class="modal-title">Google Sheets Sync</h3>
+            <p class="modal-subtitle">Connect Apps Script Web App URL</p>
+          </div>
+          <button id="btn-close-settings" type="button" aria-label="Close settings" class="hw-btn icon-close-btn">
+            <svg class="icon-md" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="modal-body no-scrollbar">
+          <div class="settings-form">
+            <div id="settings-status" class="settings-status settings-status--demo">
+              <span class="settings-status__dot" aria-hidden="true"></span>
+              <span id="settings-status-text" class="truncate">Demo Mode — not connected</span>
+            </div>
+
+            <div id="settings-error" class="modal-alert modal-alert--error hidden" role="alert"></div>
+
+            <div id="settings-conflict-box" class="modal-alert modal-alert--warn hidden" role="alert">
+              <p id="settings-conflict-text"></p>
+              <button id="btn-settings-confirm-discard" type="button" class="hw-btn btn-warn-inline">
+                Discard Unsaved Taps &amp; Load New Sheet
+              </button>
+            </div>
+
+            <label class="settings-field">
+              <span class="settings-label">Apps Script Web App URL</span>
+              <input
+                id="settings-api-url"
+                type="url"
+                inputmode="url"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="https://script.google.com/macros/s/.../exec"
+                class="settings-input"
+              />
+            </label>
+
+            <label class="settings-field">
+              <span class="settings-label">Shared Secret Key <span class="settings-label__opt">(optional)</span></span>
+              <input
+                id="settings-secret-key"
+                type="password"
+                autocomplete="off"
+                placeholder="Leave blank if not set in Code.gs"
+                class="settings-input"
+              />
+            </label>
+
+            <div class="settings-secondary-actions">
+              <button id="btn-settings-reload" type="button" class="hw-btn btn-secondary-compact hidden">
+                Reload Items from Sheet
+              </button>
+              <button id="btn-settings-copy-link" type="button" class="hw-btn btn-secondary-compact hidden">
+                Copy Team Setup Link
+              </button>
+              <button id="btn-settings-disconnect" type="button" class="hw-btn btn-disconnect-compact hidden">
+                Disconnect &amp; Return to Demo Mode
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button id="btn-cancel-settings" type="button" class="hw-btn btn-cancel">
+            Close
+          </button>
+          <button id="btn-settings-save" type="button" class="hw-btn btn-send">
+            <span id="settings-save-label">Save &amp; Sync Sheet</span>
+            <svg id="settings-save-spinner" class="hidden animate-spin icon-sm" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+              <circle opacity="0.25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+              <path opacity="0.75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+            </svg>
           </button>
         </div>
       </div>

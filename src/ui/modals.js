@@ -1,12 +1,15 @@
-import { getItems, resetAllCounts } from '../core/state.js';
+import { getItems, resetAllCounts, rolloverAfterSubmit } from '../core/state.js';
 import { sfx } from '../services/audio.js';
+import { isSheetConfigured } from '../services/config.js';
 import { buildWebhookPayload, submitWebhookPayload } from '../services/webhook.js';
 
 /**
- * Webhook JSON payload modal & Reset Counts confirmation modal controllers.
+ * Create Weekly Sheet modal (preview, retryable error handling, post-submit rollover & Open Sheet)
+ * plus Reset Counts confirmation modal.
  */
-export function createModals(dom, { onResetComplete, showToast }) {
+export function createModals(dom, { onResetComplete, onSubmitComplete, showToast }) {
   let latestPayload = null;
+  let isSubmitting = false;
 
   function isWebhookOpen() {
     return !dom.webhookModal.classList.contains('hidden');
@@ -16,19 +19,74 @@ export function createModals(dom, { onResetComplete, showToast }) {
     return !dom.resetModal.classList.contains('hidden');
   }
 
+  function showPreviewMode() {
+    dom.webhookPreviewView.classList.remove('hidden');
+    dom.webhookFooterPreview.classList.remove('hidden');
+    dom.webhookSuccessView.classList.add('hidden');
+    dom.webhookFooterSuccess.classList.add('hidden');
+  }
+
+  function showSuccessMode(result) {
+    dom.webhookPreviewView.classList.add('hidden');
+    dom.webhookFooterPreview.classList.add('hidden');
+    dom.webhookSuccessView.classList.remove('hidden');
+    dom.webhookFooterSuccess.classList.remove('hidden');
+
+    const tabName = result.sheetName || 'Weekly Inventory';
+    dom.webhookSuccessTitle.textContent = result.simulated
+      ? `${tabName} (Demo Preview)`
+      : `${tabName} Created!`;
+    dom.webhookSuccessDesc.textContent = result.simulated
+      ? `Simulated ${result.updatedCount} items. Connect your Apps Script URL in Settings to write live tabs.`
+      : `Saved ${result.updatedCount} items to Tab 1 and hid older inventory tabs. Next week's baseline is ready.`;
+
+    if (result.sheetUrl) {
+      dom.btnOpenCreatedSheet.href = result.sheetUrl;
+      dom.openSheetLabel.textContent = `Open ${tabName} in Sheets`;
+      dom.btnOpenCreatedSheet.classList.remove('hidden');
+    } else {
+      dom.btnOpenCreatedSheet.classList.add('hidden');
+    }
+  }
+
+  function setError(message) {
+    if (message) {
+      dom.webhookError.textContent = message;
+      dom.webhookError.classList.remove('hidden');
+    } else {
+      dom.webhookError.textContent = '';
+      dom.webhookError.classList.add('hidden');
+    }
+  }
+
   function openWebhook() {
     const items = getItems();
+    const configured = isSheetConfigured();
     latestPayload = buildWebhookPayload();
+    setError('');
+    showPreviewMode();
 
-    dom.webhookSubtitle.textContent = latestPayload.items.length > 0
-      ? `${latestPayload.items.length} of ${items.length} items ready to sync & email`
-      : 'Confirm at least 1 item before submitting';
+    const untouchedCount = items.length - latestPayload.items.length;
+    if (latestPayload.items.length === 0) {
+      dom.webhookSubtitle.textContent = 'Confirm at least 1 item before submitting';
+    } else if (untouchedCount > 0) {
+      dom.webhookSubtitle.textContent = `${latestPayload.items.length} of ${items.length} items → ${latestPayload.sheetName} (${untouchedCount} blank)`;
+    } else {
+      dom.webhookSubtitle.textContent = `All ${items.length} items → ${latestPayload.sheetName}`;
+    }
+
+    dom.webhookEndpointLabel.textContent = configured
+      ? 'POST Apps Script Web App'
+      : 'DEMO MODE (not connected)';
     dom.webhookJsonCode.textContent = JSON.stringify(latestPayload, null, 2);
+    dom.sendWebhookLabel.textContent = configured ? 'Create Weekly Sheet' : 'Simulate Submit';
     dom.btnSendWebhook.disabled = latestPayload.items.length === 0;
+    dom.sendWebhookSpinner.classList.add('hidden');
     dom.webhookModal.classList.remove('hidden');
   }
 
   function closeWebhook() {
+    if (isSubmitting) return;
     dom.webhookModal.classList.add('hidden');
   }
 
@@ -48,30 +106,45 @@ export function createModals(dom, { onResetComplete, showToast }) {
         document.execCommand('copy');
         document.body.removeChild(ta);
       }
-      showToast('Webhook JSON copied');
+      showToast('Payload JSON copied');
     } catch {
       showToast('Could not copy JSON');
     }
   }
 
   async function handleSendWebhook() {
-    if (!latestPayload || latestPayload.items.length === 0) return;
+    if (!latestPayload || latestPayload.items.length === 0 || isSubmitting) return;
 
+    isSubmitting = true;
+    setError('');
     dom.btnSendWebhook.disabled = true;
-    dom.sendWebhookLabel.textContent = 'Syncing Sheet...';
+    dom.btnCancelWebhook.disabled = true;
+    dom.sendWebhookLabel.textContent = 'Creating Sheet...';
     dom.sendWebhookSpinner.classList.remove('hidden');
 
     try {
       const result = await submitWebhookPayload(latestPayload);
-      closeWebhook();
+
+      // Rollover counts to next week's baseline immediately on success
+      rolloverAfterSubmit(latestPayload.items, {
+        sheetName: result.sheetName,
+        sheetUrl: result.sheetUrl,
+      });
+
       sfx.nextOrKeep();
-      showToast(result.simulated ? 'Sheet updated & emailed! (Demo)' : 'Sheet updated & emailed!');
+      showSuccessMode(result);
+      if (onSubmitComplete) onSubmitComplete(result);
+      showToast(result.simulated ? 'Demo rollover complete' : `Created ${result.sheetName}`);
     } catch (err) {
-      console.error('Webhook submission failed:', err);
-      showToast('Sync failed — check webhook URL');
+      console.error('Weekly sheet submission failed:', err);
+      const msg = err && err.message ? err.message : 'Network error while reaching Google Sheets.';
+      setError(`${msg} Your local counts are still saved — tap Retry when back online.`);
+      dom.sendWebhookLabel.textContent = 'Retry Submit';
+      showToast('Submit failed — local counts kept');
     } finally {
+      isSubmitting = false;
       dom.btnSendWebhook.disabled = false;
-      dom.sendWebhookLabel.textContent = 'Send & Email Sheet';
+      dom.btnCancelWebhook.disabled = false;
       dom.sendWebhookSpinner.classList.add('hidden');
     }
   }
@@ -95,6 +168,7 @@ export function createModals(dom, { onResetComplete, showToast }) {
   // Bind webhook modal controls
   dom.btnCloseWebhook.addEventListener('click', closeWebhook);
   dom.btnCancelWebhook.addEventListener('click', closeWebhook);
+  dom.btnDoneWebhook.addEventListener('click', closeWebhook);
   dom.btnCopyJson.addEventListener('click', copyJsonPayload);
   dom.btnSendWebhook.addEventListener('click', handleSendWebhook);
   dom.webhookModal.addEventListener('click', (e) => {

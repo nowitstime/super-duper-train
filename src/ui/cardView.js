@@ -7,6 +7,7 @@ import {
   getItemSteps,
   state,
 } from '../core/state.js';
+import { isSheetConfigured } from '../services/config.js';
 
 /**
  * Renders the active counter card, top progress bar, sound button, action pad, and bottom nav.
@@ -40,17 +41,22 @@ export function createCardView(dom) {
     const total = getEntryTotal(entry);
     const formulaInfo = buildFormulaInfo(entry);
     const isLastItem = state.currentIndex === items.length - 1;
+    const configured = isSheetConfigured();
 
     // Top progress bar & header
     const pct = ((state.currentIndex + 1) / items.length) * 100;
     dom.topProgressBar.style.width = `${pct}%`;
     dom.categoryBadge.textContent = item.category;
+    dom.btnDemoBadge.classList.toggle('hidden', configured);
     dom.headerProgressText.textContent = `${state.currentIndex + 1} / ${items.length}`;
     renderSoundButton();
 
-    // Item Name & Subtitle
+    // Item Name & Column B Counting Hint (with clean fallback)
     dom.itemName.textContent = item.name;
-    dom.itemSubtitle.textContent = `Row ${item.row} • Main +${primaryStep} / Alt +${secondaryStep}`;
+    dom.itemSubtitle.textContent = item.hint
+      ? item.hint
+      : `Row ${item.row} • Main +${primaryStep} / Alt +${secondaryStep}`;
+    dom.itemSubtitle.title = dom.itemSubtitle.textContent;
 
     // Giant Count Display
     dom.countDisplay.textContent = formatNum(total);
@@ -76,8 +82,8 @@ export function createCardView(dom) {
       dom.formulaLine.classList.add('formula-line--counted');
     }
 
-    // Last Month Pill (safe DOM update)
-    dom.prevPillText.textContent = 'Last month: ';
+    // Last Week Pill (safe DOM update)
+    dom.prevPillText.textContent = 'Last week: ';
     const prevStrong = document.createElement('strong');
     prevStrong.textContent = formatNum(item.prev);
     dom.prevPillText.appendChild(prevStrong);
@@ -120,7 +126,7 @@ export function createCardView(dom) {
         : `Keep ${formatNum(item.prev)}`;
       dom.btnNext.classList.add('nav-btn--next-idle');
     } else {
-      dom.nextBtnLabel.textContent = isLastItem ? 'Review & Send' : 'Next';
+      dom.nextBtnLabel.textContent = isLastItem ? 'Review & Submit' : 'Next';
       dom.btnNext.classList.add('nav-btn--next-active');
     }
   }

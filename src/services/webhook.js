@@ -1,9 +1,18 @@
-import { WEBHOOK_URL } from '../config/defaults.js';
 import { buildFormulaInfo, getEntryTotal } from '../core/formula.js';
-import { getEntry, getItems } from '../core/state.js';
+import { getEntry, getItems, getNormalizedCustomSteps } from '../core/state.js';
+import { loadConnectionConfig } from './config.js';
 
 /**
- * Builds the Google Apps Script webhook payload for all confirmed items.
+ * Formats today's local date as "MM/DD Inventory" (e.g. "12/05 Inventory").
+ */
+export function formatWeeklySheetName(date = new Date()) {
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  return `${mm}/${dd} Inventory`;
+}
+
+/**
+ * Builds the Google Apps Script POST payload for all confirmed items and shared steps.
  */
 export function buildWebhookPayload() {
   const items = getItems()
@@ -23,29 +32,60 @@ export function buildWebhookPayload() {
 
   return {
     timestamp: new Date().toISOString(),
+    sheetName: formatWeeklySheetName(),
     items,
+    steps: getNormalizedCustomSteps(),
   };
 }
 
 /**
- * Submits the payload to the configured Apps Script webhook,
- * or runs a 1-second local simulation when WEBHOOK_URL is not configured yet.
+ * Submits the payload to the configured Apps Script Web App using CORS-safe text/plain,
+ * or runs a local simulation in Demo Mode when no Web App URL is configured.
  */
 export async function submitWebhookPayload(payload) {
-  if (!WEBHOOK_URL) {
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    return { simulated: true, ok: true };
+  const { apiUrl, secretKey } = loadConnectionConfig();
+
+  if (!apiUrl) {
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    return {
+      simulated: true,
+      ok: true,
+      sheetName: payload.sheetName || formatWeeklySheetName(),
+      sheetUrl: '',
+      updatedCount: payload.items.length,
+    };
   }
 
-  const response = await fetch(WEBHOOK_URL, {
+  const bodyObj = secretKey ? { key: secretKey, ...payload } : payload;
+
+  const response = await fetch(apiUrl, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    // text/plain avoids CORS preflight OPTIONS requests that Google Apps Script does not handle
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'follow',
+    body: JSON.stringify(bodyObj),
   });
 
   if (!response.ok) {
-    throw new Error(`Webhook responded with HTTP ${response.status}`);
+    throw new Error(`Apps Script responded with HTTP ${response.status}.`);
   }
 
-  return { simulated: false, ok: true };
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error('Apps Script did not return valid JSON. Check deployment access ("Anyone").');
+  }
+
+  if (!data || data.ok !== true) {
+    throw new Error((data && data.error) || 'Failed to create weekly inventory sheet.');
+  }
+
+  return {
+    simulated: false,
+    ok: true,
+    sheetName: data.sheetName || payload.sheetName,
+    sheetUrl: data.sheetUrl || '',
+    updatedCount: typeof data.updatedCount === 'number' ? data.updatedCount : payload.items.length,
+  };
 }

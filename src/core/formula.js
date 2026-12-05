@@ -41,7 +41,7 @@ export function buildFormulaInfo(entry) {
   // Plain number when no multi-unit steps were used and only a single term exists
   if (!hasNonUnitMultiplier && !hasMultipleTerms) {
     return {
-      display: entry.keptPrev ? 'Loaded from last month' : '',
+      display: entry.keptPrev ? 'Loaded from last week' : '',
       sheetValue: total,
     };
   }

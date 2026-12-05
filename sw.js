@@ -3,7 +3,7 @@
  * Uses relative paths so it works identically at `/` and GitHub Pages `/<repo>/`.
  */
 
-const CACHE_NAME = 'supply-tally-v1';
+const CACHE_NAME = 'supply-tally-v2';
 
 const APP_SHELL_ASSETS = [
   './',
@@ -23,6 +23,8 @@ const APP_SHELL_ASSETS = [
   './src/core/formula.js',
   './src/core/state.js',
   './src/services/audio.js',
+  './src/services/config.js',
+  './src/services/catalog.js',
   './src/services/webhook.js',
   './src/ui/dom.js',
   './src/ui/gestures.js',
@@ -31,6 +33,7 @@ const APP_SHELL_ASSETS = [
   './src/ui/stepSheet.js',
   './src/ui/reviewOverlay.js',
   './src/ui/modals.js',
+  './src/ui/settingsModal.js',
 ];
 
 self.addEventListener('install', (event) => {
@@ -63,6 +66,22 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+
+  // For navigations (including ?api=... setup links), try network first with offline shell fallback
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.status === 200 && response.type === 'basic') {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match('./index.html')),
+    );
+    return;
+  }
 
   // Cache-first for same-origin app assets, with background network fallback
   event.respondWith(

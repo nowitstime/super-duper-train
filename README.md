@@ -1,6 +1,8 @@
 # Supply Tally — One-Handed Inventory Clicker PWA
 
-A zero-build, offline-first Progressive Web App designed for rapid one-handed supply counting on mobile devices, with OLED dark aesthetics, customizable per-item increment steps, tactile audio/haptics, and Google Sheets formula export.
+A zero-build, offline-first Progressive Web App designed for rapid one-handed weekly supply counting on mobile devices, with OLED dark aesthetics, customizable per-item increment steps, tactile audio/haptics, and two-way Google Sheets sync via Google Apps Script.
+
+> See [SPEC.md](./SPEC.md) for the full product goals, Google Sheets sync contract, non-goals, and implementation roadmap.
 
 ## Features
 
@@ -66,7 +68,7 @@ Then open `http://localhost:8000` in your browser.
 | `S` | Secondary increment |
 | `H`, `.` | Add `+0.5` |
 | `↓`, `-`, `Backspace` | Undo / Confirm `0 (OUT)` |
-| `→`, `Enter` | Next / Keep last month |
+| `→`, `Enter` | Next / Keep last week |
 | `←` | Previous item |
 | `Esc` | Close active sheet or modal |
 

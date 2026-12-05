@@ -1,5 +1,6 @@
 import {
   addStepToCurrent,
+  applyLiveCatalog,
   clearCurrentItem,
   confirmKeepIfUntouched,
   getCurrentItem,
@@ -13,11 +14,14 @@ import {
   undoOrConfirmZeroCurrent,
 } from './core/state.js';
 import { initAudioUnlock, sfx } from './services/audio.js';
+import { fetchLiveCatalog } from './services/catalog.js';
+import { applySetupParamsFromUrl, loadConnectionConfig } from './services/config.js';
 import { createCardView } from './ui/cardView.js';
 import { queryDom } from './ui/dom.js';
 import { bindTapAndHold } from './ui/gestures.js';
 import { createModals } from './ui/modals.js';
 import { createReviewOverlay } from './ui/reviewOverlay.js';
+import { createSettingsModal } from './ui/settingsModal.js';
 import { createStepSheet } from './ui/stepSheet.js';
 import { createToastController } from './ui/toast.js';
 
@@ -42,19 +46,65 @@ function bootstrap() {
   });
 
   let modals;
-  const reviewOverlay = createReviewOverlay(dom, {
+  let settingsModal;
+  let reviewOverlay;
+
+  function refreshAllViews() {
+    cardView.renderCard(false);
+    if (reviewOverlay && reviewOverlay.isOpen()) {
+      reviewOverlay.render();
+    }
+  }
+
+  reviewOverlay = createReviewOverlay(dom, {
     onClose: () => cardView.renderCard(false),
     onOpenWebhook: () => modals.openWebhook(),
     onOpenReset: () => modals.openReset(),
+    onOpenSettings: () => settingsModal.open(),
   });
 
   modals = createModals(dom, {
-    onResetComplete: () => {
-      reviewOverlay.render();
+    onResetComplete: refreshAllViews,
+    onSubmitComplete: () => {
+      if (reviewOverlay.isOpen()) {
+        reviewOverlay.close();
+      }
       cardView.renderCard(false);
     },
     showToast,
   });
+
+  settingsModal = createSettingsModal(dom, {
+    onCatalogUpdated: refreshAllViews,
+    showToast,
+  });
+
+  // ---- Background Sync with Google Sheets ----
+  async function syncSheetOnStartup({ announceSuccess = false } = {}) {
+    const config = loadConnectionConfig();
+    if (!config.apiUrl) return;
+
+    try {
+      const catalog = await fetchLiveCatalog(config);
+      const result = applyLiveCatalog(catalog, { forceDiscardCounts: false });
+
+      if (result.conflict) {
+        settingsModal.setPendingConflict(catalog, result.currentSheet);
+        showToast(`New tab "${catalog.sourceSheet}" ready — open Settings to reload`);
+        return;
+      }
+
+      refreshAllViews();
+      if (announceSuccess) {
+        showToast(`Synced ${result.count} items from ${result.sourceSheet}`);
+      }
+    } catch (err) {
+      console.warn('Startup sheet sync skipped (offline or unreachable):', err);
+      if (announceSuccess) {
+        showToast('Saved link — sync failed (check connection or Settings)');
+      }
+    }
+  }
 
   // ---- Counting & Navigation Actions ----
   function handlePrimaryTap() {
@@ -123,6 +173,10 @@ function bootstrap() {
   bindTapAndHold(dom.btnUndo, dom.undoHoldBar, handleUndoTap, handleClearCurrentItem);
 
   dom.btnLoadPrev.addEventListener('click', handleLoadPrev);
+  dom.btnDemoBadge.addEventListener('click', () => {
+    sfx.navBack();
+    settingsModal.open();
+  });
   dom.btnProgressPill.addEventListener('click', () => {
     sfx.navBack();
     reviewOverlay.open();
@@ -141,7 +195,9 @@ function bootstrap() {
   // ---- Keyboard Shortcuts (Desktop Testing & Accessibility) ----
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (modals.isResetOpen()) {
+      if (settingsModal.isOpen()) {
+        settingsModal.close();
+      } else if (modals.isResetOpen()) {
         modals.closeReset();
       } else if (modals.isWebhookOpen()) {
         modals.closeWebhook();
@@ -157,7 +213,8 @@ function bootstrap() {
       stepSheet.isOpen() ||
       reviewOverlay.isOpen() ||
       modals.isWebhookOpen() ||
-      modals.isResetOpen();
+      modals.isResetOpen() ||
+      settingsModal.isOpen();
 
     if (overlayOpen) return;
 
@@ -180,8 +237,12 @@ function bootstrap() {
   // ---- Initialize ----
   initAudioUnlock();
   loadState();
+  const setupResult = applySetupParamsFromUrl();
   cardView.renderCard(false);
   registerServiceWorker();
+
+  // Pull latest live catalog from Google Sheets (non-blocking, keeps instant offline cache)
+  syncSheetOnStartup({ announceSuccess: setupResult.applied || !state.isLive });
 }
 
 bootstrap();
