@@ -72,10 +72,6 @@ export const sfx = {
     playTone(1080, 0.052, 'sine', 0.13);
     vibrate(12);
   },
-  halfTap() {
-    playTone(1320, 0.04, 'sine', 0.12);
-    vibrate(10);
-  },
   undoTap() {
     playTone(220, 0.06, 'sine', 0.15);
     vibrate(10);

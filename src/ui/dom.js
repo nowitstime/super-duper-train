@@ -33,7 +33,6 @@ export function queryDom() {
     secondaryBtnValue: byId('secondary-btn-value'),
     secondaryHoldBar: byId('secondary-hold-bar'),
 
-    btnHalf: byId('btn-half'),
 
     btnUndo: byId('btn-undo'),
     undoBtnValue: byId('undo-btn-value'),
@@ -74,6 +73,7 @@ export function queryDom() {
     webhookError: byId('webhook-error'),
     webhookEndpointLabel: byId('webhook-endpoint-label'),
     webhookJsonCode: byId('webhook-json-code'),
+    submitSummary: byId('submit-summary'),
     webhookSuccessView: byId('webhook-success-view'),
     webhookSuccessTitle: byId('webhook-success-title'),
     webhookSuccessDesc: byId('webhook-success-desc'),

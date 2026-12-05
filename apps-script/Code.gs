@@ -15,13 +15,20 @@
  *            primaryStep / secondaryStep -> saved custom steps or smart defaults
  *
  *   POST (Content-Type: text/plain with JSON body to avoid CORS preflight)
+ *        - { action: "saveSteps", steps: {...} } only saves shared button steps
+ *          (sent the moment someone changes a button, so steps never wait for a submit).
+ *        - The tab name is ALWAYS today's date in the spreadsheet's timezone. Any
+ *          sheetName sent by the app is ignored, so a phone that was left open for a
+ *          week can never write into last week's tab.
  *        - If today's "MM/DD Inventory" tab does NOT exist yet:
  *            Duplicates the most recent non-today inventory tab to Tab 1 (far left),
  *            clears Col C on item rows, writes submitted counts/formulas, and hides
  *            older inventory tabs (leaving "Print Sheet" and "Orders" untouched).
  *        - If today's "MM/DD Inventory" tab ALREADY exists:
  *            When overwriteIfExists is true, updates that tab in-place (no "(2)" duplicate),
- *            keeping it visible at Tab 1 and hiding older inventory tabs.
+ *            keeping it visible at Tab 1 and hiding older inventory tabs. Only the rows
+ *            in `items` are written and only the rows in `clearItems` are blanked, so
+ *            counts a teammate saved earlier today are never wiped.
  *            When overwriteIfExists is false, returns { ok: false, code: "SHEET_EXISTS" }
  *            so the app can prompt the user to confirm overriding today's tab.
  */
@@ -153,11 +160,18 @@ function doPost(e) {
       return jsonResponse_({ ok: false, error: 'Invalid or missing secret key.' });
     }
 
+    // Steps-only save: no sheet changes
+    if (payload.action === 'saveSteps') {
+      if (payload.steps && typeof payload.steps === 'object') {
+        mergeSavedSteps_(payload.steps);
+      }
+      return jsonResponse_({ ok: true, savedSteps: true });
+    }
+
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const todayInfo = getTodayInfo_(ss);
-    const targetName = (payload.sheetName && String(payload.sheetName).trim())
-      ? String(payload.sheetName).trim()
-      : todayInfo.sheetName;
+    // Always today's tab (never trust a name from a device whose clock or cache is stale)
+    const targetName = todayInfo.sheetName;
 
     const existingTodaySheet = ss.getSheetByName(targetName);
     const overwriteIfExists = payload.overwriteIfExists !== false;
@@ -205,10 +219,31 @@ function doPost(e) {
       itemByNormName[normalizeKey_(item.name)] = item;
     });
 
-    // Clear Column C on every detected item row so untouched/skipped items stay blank
-    detectedItems.forEach(function (item) {
-      targetSheet.getRange(item.row, CONFIG.COUNT_COL).clearContent();
-    });
+    // Finds the detected row for an { row, name } entry (row first, then name if rows moved)
+    function findTarget(entry) {
+      const normName = entry.name ? normalizeKey_(entry.name) : '';
+      const rowNum = Number(entry.row);
+      if (Number.isInteger(rowNum) && itemByRow[rowNum]) {
+        const candidate = itemByRow[rowNum];
+        if (!normName || normalizeKey_(candidate.name) === normName) return candidate;
+      }
+      return (normName && itemByNormName[normName]) ? itemByNormName[normName] : null;
+    }
+
+    if (!wasUpdated) {
+      // Brand-new tab copied from last week: blank every count so skipped items stand out
+      detectedItems.forEach(function (item) {
+        targetSheet.getRange(item.row, CONFIG.COUNT_COL).clearContent();
+      });
+    } else {
+      // Same-day update: only blank the rows this device explicitly cleared,
+      // leaving anything a teammate saved earlier today untouched
+      const clearItems = Array.isArray(payload.clearItems) ? payload.clearItems : [];
+      clearItems.forEach(function (entry) {
+        const target = entry ? findTarget(entry) : null;
+        if (target) targetSheet.getRange(target.row, CONFIG.COUNT_COL).clearContent();
+      });
+    }
 
     // Write each submitted item's value (formula or plain number)
     const incomingItems = Array.isArray(payload.items) ? payload.items : [];
@@ -216,24 +251,7 @@ function doPost(e) {
 
     incomingItems.forEach(function (entry) {
       if (!entry) return;
-
-      const normName = entry.name ? normalizeKey_(entry.name) : '';
-      var target = null;
-
-      // Prefer exact row match when row exists and name matches (or no name supplied)
-      const rowNum = Number(entry.row);
-      if (Number.isInteger(rowNum) && itemByRow[rowNum]) {
-        const candidate = itemByRow[rowNum];
-        if (!normName || normalizeKey_(candidate.name) === normName) {
-          target = candidate;
-        }
-      }
-
-      // Fallback to normalized name match if rows were inserted/reordered
-      if (!target && normName && itemByNormName[normName]) {
-        target = itemByNormName[normName];
-      }
-
+      const target = findTarget(entry);
       if (!target) return;
 
       const cell = targetSheet.getRange(target.row, CONFIG.COUNT_COL);
