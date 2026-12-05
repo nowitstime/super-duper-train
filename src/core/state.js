@@ -262,6 +262,12 @@ export function applyLiveCatalog(catalog, { forceDiscardCounts = false } = {}) {
     }
   });
 
+  // Counts that came from the sheet and weren't already touched on this device
+  const newFromSheet = catalog.items.filter((item) => {
+    const before = oldEntryById[item.id] || oldEntryByName[normalizeItemName(item.name)];
+    return nextEntries[item.id] && nextEntries[item.id].touched && !(before && before.touched);
+  }).length;
+
   state.items = catalog.items;
   state.isLive = true;
   state.todaySheetName = incomingTodayName;
@@ -276,7 +282,8 @@ export function applyLiveCatalog(catalog, { forceDiscardCounts = false } = {}) {
   state.sheetFilled = nextSheetFilled;
   state.hasDirtyEdits = keepLocalEdits ? state.hasDirtyEdits : false;
 
-  if (keepLocalEdits && currentNameKey) {
+  // Stay on the current item for routine same-day re-syncs; only jump when the sheet brought new counts
+  if (currentNameKey && (keepLocalEdits || (isSameDaySession && newFromSheet === 0))) {
     const foundIdx = state.items.findIndex((it) => normalizeItemName(it.name) === currentNameKey);
     state.currentIndex = foundIdx >= 0 ? foundIdx : Math.min(state.currentIndex, state.items.length - 1);
   } else if (hydratedCount > 0 && hydratedCount < state.items.length) {
@@ -294,6 +301,7 @@ export function applyLiveCatalog(catalog, { forceDiscardCounts = false } = {}) {
     conflict: false,
     count: state.items.length,
     hydratedCount,
+    newFromSheet,
     todaySheetExists: state.todaySheetExists,
     todaySheetName: state.todaySheetName,
     priorSheet: state.priorSheet,

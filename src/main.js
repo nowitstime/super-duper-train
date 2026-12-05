@@ -139,8 +139,9 @@ function bootstrap() {
 
       refreshAllViews();
       syncPendingSteps();
-      if (result.hydratedCount > 0) {
-        showToast(`Resumed ${result.hydratedCount} / ${result.count} counts from ${result.todaySheetName}`);
+      // Stay quiet on routine re-syncs; only speak up when something actually changed
+      if (result.newFromSheet > 0) {
+        showToast(`Picked up ${result.newFromSheet} count${result.newFromSheet === 1 ? '' : 's'} from ${result.todaySheetName}`);
       } else if (announceSuccess) {
         showToast(`Synced ${result.count} items (prev: ${result.priorSheet || result.sourceSheet})`);
       }

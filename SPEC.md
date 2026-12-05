@@ -20,10 +20,10 @@ A **fast, one-handed, offline-capable mobile web app (PWA)** for weekly supply i
 ### A. Google Sheet Structure & Weekly Tab Lifecycle
 - **Keep existing Sheet layout untouched:** Do not require reformatting the spreadsheet. Every week, Apps Script duplicates the latest inventory sheet so all colors, borders, headers, and downstream formulas stay intact.
 - **Auto-detect rows in `Code.gs`:** Simple top-level config constants (`ITEM_NAME_COL`, `COUNT_COL`, `START_ROW`, etc.) let `doGet()` auto-detect section header rows (Categories), item rows underneath, and skip blank/title/total rows.
-- **Newest tab on the far left, named `MM/DD Inventory`:** Each submission places the new tab at index `0` (Tab 1) named e.g. `12/05 Inventory`.
+- **Newest tab on the far left, named `MM/DD Inventory`:** The first submission of the day places the new tab at the far left (Tab 1, `moveActiveSheet(1)`) named e.g. `12/05 Inventory`.
 - **Same-day resubmit override & partial progress:**
   - Submitting partial progress on the same day saves your entered counts to today's `MM/DD Inventory` tab (leaving untouched rows blank) while keeping your active counts loaded locally.
-  - Reloading or opening the app from another device later the **same day** keeps `Last week` (`prev`) pulled from the **most recent non-today inventory tab** (even though it's hidden), hydrates any already-entered rows from today's tab back into active counts, and jumps to the first untouched item so you can pick up right where you left off.
+  - Reloading or opening the app from another device later the **same day** keeps `Last week` (`prev`) pulled from the **most recent non-today inventory tab** (even though it's hidden), hydrates any already-entered rows from today's tab back into active counts, and jumps to the first untouched item so you can pick up right where you left off. A toast (`Picked up N counts from …`) appears only when the sheet actually brought in counts this device didn't have; routine re-syncs are silent and keep you on the current item.
   - Resubmitting on the same day prompts to confirm updating today's `MM/DD Inventory` tab in-place (no `(2)` duplicate tabs). A same-day update only writes the rows sent and blanks only rows this device explicitly cleared (`clearItems`), so a teammate's counts from earlier that day are never wiped.
   - The tab name is always computed by Apps Script from its own clock; the app's `sheetName` is informational only. The app re-checks the date and re-syncs whenever it comes back on screen, and rolls over to a fresh count locally on a new day (submitted totals become `Last week`), so a phone left open for a week never shows or resubmits last week's counts.
   - On a **new day** (e.g., next week), today's tab does not exist yet, so the prior submitted tab automatically becomes the new `Last week` baseline and counts start fresh at untouched `0`.
@@ -31,6 +31,7 @@ A **fast, one-handed, offline-capable mobile web app (PWA)** for weekly supply i
 - **Formulas & untouched rows:**
   - Multi-tap counts write Google Sheets formulas (e.g., `=2*24+12`); single-step, kept, or confirmed-zero items write plain numbers (`60`, `0`).
   - Untouched items (skipped without counting or keeping) are **cleared to blank** on the new weekly tab so missed items stand out immediately.
+  - Numbers are rounded to 3 decimals on both the app and Apps Script side.
 - **No automatic email:** Submitting creates the new weekly sheet tab only and displays a clickable **Open Sheet** link pointing directly to the new tab (`#gid=...`).
 
 ### B. Counting, Rollover & Shared Custom Steps
@@ -43,6 +44,7 @@ A **fast, one-handed, offline-capable mobile web app (PWA)** for weekly supply i
   - The Submit modal transitions to a clean success state with a direct **Open `MM/DD Inventory` in Sheets** button.
   - When any teammate opens the app next week, `doGet()` reads Tab 1 (the new `MM/DD Inventory` tab), giving every device the updated `Last week` baseline automatically.
   - If a teammate submits a newer sheet while another device has unsaved local taps, the app preserves unsaved local work and warns before discarding anything.
+- **Default steps:** When no custom step is saved, `doGet()` guesses from last week's cell formula: `qty*step` terms give Main = largest step and Alt = next distinct step (`=2*24+3*6` → 24 / 6); a single step gives Alt = half of it if whole, else 1 (`=3.5*24` → 24 / 12); fractional steps give 1 / that fraction (`=2*0.5+3` → 1 / 0.5). Otherwise the Column B hint is used (`1/4` → 1 / 0.25, `nearest 25` → 25 / 5), else 1 / 5.
 - **Shared custom steps with zero extra Sheet tabs:**
   - Custom per-item `+Main` / `+Alt` steps save immediately in `localStorage` and are POSTed right away (`{ action: "saveSteps", steps }`) to Apps Script's invisible `PropertiesService.getScriptProperties()` (keyed by normalized item name so steps survive added or reordered rows). Unsynced steps survive reloads and are retried on the next sync or submit.
   - `doGet()` returns those saved steps so every device automatically gets the team's tuned case sizes.
@@ -62,7 +64,7 @@ A **fast, one-handed, offline-capable mobile web app (PWA)** for weekly supply i
 
 ### `GET` — Pull Live Inventory Catalog & Shared Steps
 - **Request:** `GET <APPS_SCRIPT_URL>?key=<optional-secret>`
-- **Response (`application/json`):**
+- **Response (`application/json`):** (abridged; also includes `todaySheetName`, `todaySheetExists`, `priorSheet`, `spreadsheetTitle`, and per item `todayValue` / `todayFormula` for same-day hydration)
   ```json
   {
     "ok": true,
@@ -91,6 +93,7 @@ A **fast, one-handed, offline-capable mobile web app (PWA)** for weekly supply i
     "sheetName": "12/05 Inventory",
     "items": [
       {
+        "id": "bottled_water__12",
         "row": 12,
         "name": "Bottled Water",
         "value": "=2*24+12",
@@ -106,6 +109,7 @@ A **fast, one-handed, offline-capable mobile web app (PWA)** for weekly supply i
     }
   }
   ```
+- **Steps-only save:** `{ "key": "…", "action": "saveSteps", "steps": { … } }` merges steps and returns `{ ok: true, savedSteps: true }` without touching any tab.
 - **Apps Script Execution Steps:**
   1. Validate optional `key` against `SECRET_KEY` (if `SECRET_KEY` is non-empty).
   2. Compute today's `MM/DD Inventory` name in the spreadsheet timezone (ignoring the app's `sheetName`). If it exists and `overwriteIfExists` is false, return `{ ok: false, code: "SHEET_EXISTS" }`; if true, update it in place.
@@ -156,7 +160,8 @@ A **fast, one-handed, offline-capable mobile web app (PWA)** for weekly supply i
 
 ### Phase 3 — Live Two-Way Sync, Rollover & Offline Resilience *(Complete)*
 - [x] Add `src/services/catalog.js` to fetch live items from `doGet()` with instant `localStorage` cache fallback and safe conflict handling if a newer sheet exists while local edits are unsaved
-- [x] Upgrade `src/services/webhook.js` and `src/ui/modals.js` for real CORS-safe `POST`, live sheet creation, post-submit `prev` rollover (`Last week` updated to submitted totals, entries reset to untouched `0`), and clickable **Open Sheet** success state
+- [x] Upgrade `src/services/webhook.js` and `src/ui/modals.js` for real CORS-safe `POST`, live sheet creation, a submit summary (counted / kept / out / not counted), and clickable **Open Sheet** success state
+- [x] Next-day rollover (`rolloverIfNewDay`): submitted totals become `Last week`, entries reset to untouched `0`; counts stay loaded for the rest of the submit day
 - [x] Handle offline submit errors cleanly (keep local counts intact + Retry button)
 
 ### Phase 4 — Mobile QA & GitHub Pages Release

@@ -514,15 +514,30 @@ function parseSectionHeader_(rawHeader) {
  * Column B estimation hint (e.g. "nearest 1/4" -> 1 / 0.25).
  */
 function inferDefaultSteps_(hint, formula) {
-  // 1. Check existing sheet formula multiplier (e.g. "=3.5*24", "=9*50")
+  // 1. Check existing sheet formula multipliers: "=3.5*24", or tap stacks like "=2*24+3*6+4"
+  //    (qty*step terms; the largest step becomes Main, the next distinct step becomes Alt)
   if (formula) {
-    const match = formula.match(/^\s*=\s*[\d.]+\s*\*\s*(\d+(?:\.\d+)?)\s*$/);
-    if (match) {
-      const mult = roundSafe_(Number(match[1]));
-      if (mult > 1) {
+    const body = String(formula).replace(/^\s*=\s*/, '');
+    if (/^[\d.\s*+]+$/.test(body)) {
+      const steps = [];
+      body.split('+').forEach(function (term) {
+        const m = term.match(/^\s*[\d.]+\s*\*\s*(\d+(?:\.\d+)?)\s*$/);
+        if (!m) return;
+        const step = roundSafe_(Number(m[1]));
+        if (step > 0 && step !== 1 && steps.indexOf(step) === -1) steps.push(step);
+      });
+      steps.sort(function (a, b) { return b - a; });
+      if (steps.length >= 2 && steps[0] > 1) {
+        return { primaryStep: steps[0], secondaryStep: steps[1] };
+      }
+      if (steps.length === 1 && steps[0] > 1) {
+        const mult = steps[0];
         const half = roundSafe_(mult / 2);
         const sec = (half >= 1 && Math.floor(half) === half) ? half : 1;
         return { primaryStep: mult, secondaryStep: sec !== mult ? sec : 1 };
+      }
+      if (steps.length && steps[0] < 1) {
+        return { primaryStep: 1, secondaryStep: steps[0] }; // counted in fractions, e.g. "=2*0.5+3"
       }
     }
   }
