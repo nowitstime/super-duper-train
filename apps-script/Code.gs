@@ -5,15 +5,25 @@
  *
  * Endpoints:
  *   GET  ?key=<optional-secret>
- *        Reads the latest visible "MM/DD Inventory" tab, auto-detects sections and
- *        items (Col A = Item, Col B = How to Estimate, Col C = Amount Remaining),
- *        merges saved per-item custom steps from ScriptProperties, and returns JSON.
+ *        - Finds today's tab ("MM/DD Inventory") if it already exists, AND always
+ *          finds the most recent NON-today inventory tab for "Last week" (prev) numbers.
+ *        - Returns each item with:
+ *            prev         -> value from the most recent non-today inventory tab
+ *            todayValue   -> numeric value already saved on today's tab (or null if blank/new day)
+ *            todayFormula -> formula string on today's tab if any (e.g. "=2*24+12")
+ *            hint         -> Column B counting instruction
+ *            primaryStep / secondaryStep -> saved custom steps or smart defaults
  *
  *   POST (Content-Type: text/plain with JSON body to avoid CORS preflight)
- *        Duplicates the latest inventory tab to Tab 1 (far left) named "MM/DD Inventory"
- *        (or "MM/DD Inventory (2)" if today's tab already exists), clears Col C on all
- *        item rows, writes submitted counts/formulas, hides older inventory tabs only
- *        (leaving "Print Sheet" and "Orders" untouched), and saves custom steps.
+ *        - If today's "MM/DD Inventory" tab does NOT exist yet:
+ *            Duplicates the most recent non-today inventory tab to Tab 1 (far left),
+ *            clears Col C on item rows, writes submitted counts/formulas, and hides
+ *            older inventory tabs (leaving "Print Sheet" and "Orders" untouched).
+ *        - If today's "MM/DD Inventory" tab ALREADY exists:
+ *            When overwriteIfExists is true, updates that tab in-place (no "(2)" duplicate),
+ *            keeping it visible at Tab 1 and hiding older inventory tabs.
+ *            When overwriteIfExists is false, returns { ok: false, code: "SHEET_EXISTS" }
+ *            so the app can prompt the user to confirm overriding today's tab.
  */
 
 const CONFIG = {
@@ -23,7 +33,7 @@ const CONFIG = {
   START_ROW: 3,     // Row 1 is blank, Row 2 is sheet title ("VES Supplies Inventory")
 
   // Matches e.g. "9/20 Inventory", "11/29 Inventory", "12/05 Inventory (2)"
-  INVENTORY_TAB_REGEX: /^\d{1,2}\/\d{1,2}\s+Inventory(\s*\(\d+\))?$/i,
+  INVENTORY_TAB_REGEX: /^(\d{1,2})\/(\d{1,2})\s+Inventory(\s*\(\d+\))?$/i,
 
   // Case-insensitive prefixes used to identify section header rows
   HEADER_COL_B_PREFIX: 'how to estimate amount',
@@ -38,7 +48,8 @@ const CONFIG = {
 };
 
 /**
- * HTTP GET — Returns the live inventory catalog from the latest inventory tab.
+ * HTTP GET — Returns live inventory catalog, prior-week baseline (always from the
+ * most recent non-today tab), and any progress already saved on today's tab.
  */
 function doGet(e) {
   try {
@@ -48,16 +59,73 @@ function doGet(e) {
     }
 
     const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const sourceSheet = findLatestInventorySheet_(ss);
+    const todayInfo = getTodayInfo_(ss);
+    const todaySheet = ss.getSheetByName(todayInfo.sheetName);
+    const priorSheet = findLatestPriorInventorySheet_(ss, todayInfo);
+
+    if (!todaySheet && !priorSheet) {
+      throw new Error('No inventory tab found matching "MM/DD Inventory".');
+    }
+
     const savedSteps = loadSavedSteps_();
-    const items = parseInventoryRows_(sourceSheet, savedSteps);
+
+    // Parse prior non-today sheet for "Last week" baseline numbers (and default steps)
+    const priorItems = priorSheet ? parseInventoryRows_(priorSheet, savedSteps) : [];
+    const priorByRow = {};
+    const priorByNormName = {};
+    priorItems.forEach(function (item) {
+      priorByRow[item.row] = item;
+      priorByNormName[normalizeKey_(item.name)] = item;
+    });
+
+    // Use today's sheet as structural template when it exists, otherwise prior sheet
+    const templateSheet = todaySheet || priorSheet;
+    const templateItems = parseInventoryRows_(templateSheet, savedSteps);
+
+    const items = templateItems.map(function (item) {
+      const norm = normalizeKey_(item.name);
+      const priorMatch =
+        (priorByRow[item.row] && normalizeKey_(priorByRow[item.row].name) === norm)
+          ? priorByRow[item.row]
+          : priorByNormName[norm];
+
+      const prevCount = priorMatch ? priorMatch.prev : (todaySheet ? 0 : item.prev);
+
+      // Prefer custom step -> prior formula step -> template default step
+      const custom = savedSteps && savedSteps[norm] ? savedSteps[norm] : null;
+      const primaryStep = custom
+        ? item.primaryStep
+        : (priorMatch ? priorMatch.primaryStep : item.primaryStep);
+      const secondaryStep = custom
+        ? item.secondaryStep
+        : (priorMatch ? priorMatch.secondaryStep : item.secondaryStep);
+
+      return {
+        id: item.id,
+        row: item.row,
+        category: item.category,
+        location: item.location,
+        name: item.name,
+        hint: item.hint,
+        prev: prevCount,
+        todayValue: todaySheet ? item.cellValue : null,
+        todayFormula: todaySheet ? item.cellFormula : '',
+        primaryStep: primaryStep,
+        secondaryStep: secondaryStep,
+      };
+    });
+
+    const activeSheet = todaySheet || priorSheet;
 
     return jsonResponse_({
       ok: true,
       spreadsheetTitle: ss.getName(),
-      sourceSheet: sourceSheet.getName(),
-      sourceSheetId: sourceSheet.getSheetId(),
-      spreadsheetUrl: buildSheetUrl_(ss, sourceSheet),
+      todaySheetName: todayInfo.sheetName,
+      todaySheetExists: Boolean(todaySheet),
+      sourceSheet: activeSheet.getName(),
+      sourceSheetId: activeSheet.getSheetId(),
+      priorSheet: priorSheet ? priorSheet.getName() : '',
+      spreadsheetUrl: buildSheetUrl_(ss, activeSheet),
       items: items,
     });
   } catch (err) {
@@ -69,7 +137,8 @@ function doGet(e) {
 }
 
 /**
- * HTTP POST — Creates a new weekly inventory tab at Tab 1 and writes submitted counts.
+ * HTTP POST — Creates today's "MM/DD Inventory" tab at Tab 1, or overrides it
+ * in-place when resubmitting on the same day.
  */
 function doPost(e) {
   const lock = LockService.getScriptLock();
@@ -85,25 +154,49 @@ function doPost(e) {
     }
 
     const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const sourceSheet = findLatestInventorySheet_(ss);
-
-    // Build unique tab name: "MM/DD Inventory" (or "MM/DD Inventory (2)" if already taken)
-    const tz = ss.getSpreadsheetTimeZone() || 'America/Chicago';
-    const defaultName = Utilities.formatDate(new Date(), tz, 'MM/dd') + ' Inventory';
-    const requestedName = (payload.sheetName && String(payload.sheetName).trim())
+    const todayInfo = getTodayInfo_(ss);
+    const targetName = (payload.sheetName && String(payload.sheetName).trim())
       ? String(payload.sheetName).trim()
-      : defaultName;
-    const targetName = getUniqueSheetName_(ss, requestedName);
+      : todayInfo.sheetName;
 
-    // Duplicate the latest inventory sheet and place it at Tab 1 (far left)
-    const newSheet = sourceSheet.copyTo(ss);
-    newSheet.setName(targetName);
-    newSheet.showSheet();
-    ss.setActiveSheet(newSheet);
-    ss.moveActiveSheet(1);
+    const existingTodaySheet = ss.getSheetByName(targetName);
+    const overwriteIfExists = payload.overwriteIfExists !== false;
 
-    // Auto-detect all item rows on the new tab
-    const detectedItems = parseInventoryRows_(newSheet, {});
+    if (existingTodaySheet && !overwriteIfExists) {
+      return jsonResponse_({
+        ok: false,
+        code: 'SHEET_EXISTS',
+        sheetName: targetName,
+        sheetUrl: buildSheetUrl_(ss, existingTodaySheet),
+        error: targetName + ' already exists for today.',
+      });
+    }
+
+    var targetSheet;
+    var wasUpdated = false;
+
+    if (existingTodaySheet) {
+      // Same-day resubmit: override today's tab in-place
+      targetSheet = existingTodaySheet;
+      wasUpdated = true;
+      targetSheet.showSheet();
+      ss.setActiveSheet(targetSheet);
+      ss.moveActiveSheet(1);
+    } else {
+      // New day: duplicate the most recent prior inventory tab to Tab 1
+      const sourceSheet = findLatestPriorInventorySheet_(ss, todayInfo);
+      if (!sourceSheet) {
+        throw new Error('No prior inventory tab found to duplicate.');
+      }
+      targetSheet = sourceSheet.copyTo(ss);
+      targetSheet.setName(targetName);
+      targetSheet.showSheet();
+      ss.setActiveSheet(targetSheet);
+      ss.moveActiveSheet(1);
+    }
+
+    // Auto-detect all item rows on the target tab
+    const detectedItems = parseInventoryRows_(targetSheet, {});
     const itemByRow = {};
     const itemByNormName = {};
 
@@ -114,18 +207,18 @@ function doPost(e) {
 
     // Clear Column C on every detected item row so untouched/skipped items stay blank
     detectedItems.forEach(function (item) {
-      newSheet.getRange(item.row, CONFIG.COUNT_COL).clearContent();
+      targetSheet.getRange(item.row, CONFIG.COUNT_COL).clearContent();
     });
 
     // Write each submitted item's value (formula or plain number)
     const incomingItems = Array.isArray(payload.items) ? payload.items : [];
-    let updatedCount = 0;
+    var updatedCount = 0;
 
     incomingItems.forEach(function (entry) {
       if (!entry) return;
 
       const normName = entry.name ? normalizeKey_(entry.name) : '';
-      let target = null;
+      var target = null;
 
       // Prefer exact row match when row exists and name matches (or no name supplied)
       const rowNum = Number(entry.row);
@@ -143,7 +236,7 @@ function doPost(e) {
 
       if (!target) return;
 
-      const cell = newSheet.getRange(target.row, CONFIG.COUNT_COL);
+      const cell = targetSheet.getRange(target.row, CONFIG.COUNT_COL);
       const val = entry.value;
 
       if (typeof val === 'string' && val.trim().startsWith('=')) {
@@ -163,10 +256,10 @@ function doPost(e) {
       }
     });
 
-    // Hide older inventory tabs ONLY — leave Print Sheet, Orders, etc. untouched
-    const newSheetId = newSheet.getSheetId();
+    // Hide all older inventory tabs ONLY — leave Print Sheet, Orders, etc. untouched
+    const targetSheetId = targetSheet.getSheetId();
     ss.getSheets().forEach(function (sheet) {
-      if (sheet.getSheetId() === newSheetId) return;
+      if (sheet.getSheetId() === targetSheetId) return;
       if (CONFIG.INVENTORY_TAB_REGEX.test(sheet.getName())) {
         sheet.hideSheet();
       }
@@ -181,9 +274,10 @@ function doPost(e) {
 
     return jsonResponse_({
       ok: true,
-      sheetName: newSheet.getName(),
-      sheetId: newSheetId,
-      sheetUrl: buildSheetUrl_(ss, newSheet),
+      sheetName: targetSheet.getName(),
+      sheetId: targetSheetId,
+      sheetUrl: buildSheetUrl_(ss, targetSheet),
+      updated: wasUpdated,
       updatedCount: updatedCount,
     });
   } catch (err) {
@@ -202,14 +296,13 @@ function doPost(e) {
 
 /**
  * Convenience test helper — run from the Apps Script editor to verify parsing
- * and grant permissions before deploying.
+ * of both today's tab and the prior non-today tab.
  */
 function testReadInventory() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = findLatestInventorySheet_(ss);
-  const items = parseInventoryRows_(sheet, loadSavedSteps_());
-  Logger.log('Source sheet: ' + sheet.getName() + ' (' + items.length + ' items)');
-  Logger.log(JSON.stringify(items.slice(0, 5), null, 2));
+  const result = JSON.parse(doGet({}).getContent());
+  Logger.log('todaySheetName: ' + result.todaySheetName + ' (exists: ' + result.todaySheetExists + ')');
+  Logger.log('priorSheet: ' + result.priorSheet + ' | items: ' + (result.items ? result.items.length : 0));
+  Logger.log(JSON.stringify((result.items || []).slice(0, 5), null, 2));
 }
 
 /* ==========================================================================
@@ -232,48 +325,70 @@ function buildSheetUrl_(ss, sheet) {
 }
 
 /**
- * Finds the current latest inventory sheet:
- * 1. First visible tab matching INVENTORY_TAB_REGEX (works both before and after Tab-1 migration).
- * 2. Fallback: last matching tab if all matching tabs happen to be hidden.
+ * Computes today's date parts and canonical "MM/DD Inventory" name in the spreadsheet timezone.
  */
-function findLatestInventorySheet_(ss) {
-  const sheets = ss.getSheets();
-  const matching = [];
+function getTodayInfo_(ss) {
+  const tz = ss.getSpreadsheetTimeZone() || 'America/Chicago';
+  const now = new Date();
+  const year = Number(Utilities.formatDate(now, tz, 'yyyy'));
+  const month = Number(Utilities.formatDate(now, tz, 'M'));
+  const day = Number(Utilities.formatDate(now, tz, 'd'));
+  const sheetName = Utilities.formatDate(now, tz, 'MM/dd') + ' Inventory';
 
-  for (var i = 0; i < sheets.length; i++) {
-    var s = sheets[i];
-    if (CONFIG.INVENTORY_TAB_REGEX.test(s.getName())) {
-      if (!s.isSheetHidden()) {
-        return s;
-      }
-      matching.push(s);
-    }
-  }
-
-  if (matching.length > 0) {
-    return matching[matching.length - 1];
-  }
-
-  throw new Error('No inventory tab found matching "MM/DD Inventory".');
+  return {
+    tz: tz,
+    year: year,
+    month: month,
+    day: day,
+    todayTimestamp: new Date(year, month - 1, day).getTime(),
+    sheetName: sheetName,
+  };
 }
 
 /**
- * Returns baseName if unused, otherwise "baseName (2)", "baseName (3)", etc.
+ * Finds the chronologically most recent NON-today inventory tab (whether visible or hidden).
+ * Handles year wrap-around cleanly (e.g., in January, "12/28 Inventory" resolves to the prior year).
  */
-function getUniqueSheetName_(ss, baseName) {
-  if (!ss.getSheetByName(baseName)) {
-    return baseName;
+function findLatestPriorInventorySheet_(ss, todayInfo) {
+  const sheets = ss.getSheets();
+  var bestSheet = null;
+  var bestTime = -Infinity;
+
+  // Allow 1 day tolerance for timezone boundaries before shifting to previous year
+  const futureCutoff = todayInfo.todayTimestamp + 24 * 60 * 60 * 1000;
+
+  for (var i = 0; i < sheets.length; i++) {
+    var s = sheets[i];
+    var name = s.getName().trim();
+    var match = name.match(CONFIG.INVENTORY_TAB_REGEX);
+    if (!match) continue;
+
+    var m = Number(match[1]);
+    var d = Number(match[2]);
+    if (m < 1 || m > 12 || d < 1 || d > 31) continue;
+
+    // Exclude today's tab (including any legacy "(2)" copy for today)
+    if (m === todayInfo.month && d === todayInfo.day) {
+      continue;
+    }
+
+    var candidate = new Date(todayInfo.year, m - 1, d).getTime();
+    if (candidate > futureCutoff) {
+      candidate = new Date(todayInfo.year - 1, m - 1, d).getTime();
+    }
+
+    if (candidate > bestTime) {
+      bestTime = candidate;
+      bestSheet = s;
+    }
   }
-  var suffix = 2;
-  while (ss.getSheetByName(baseName + ' (' + suffix + ')')) {
-    suffix++;
-  }
-  return baseName + ' (' + suffix + ')';
+
+  return bestSheet;
 }
 
 /**
  * Scans an inventory tab from START_ROW downward, auto-detecting section header
- * rows and item rows.
+ * rows and item rows, including whether Column C is blank or filled.
  */
 function parseInventoryRows_(sheet, savedSteps) {
   const lastRow = sheet.getLastRow();
@@ -324,7 +439,8 @@ function parseInventoryRows_(sheet, savedSteps) {
       continue;
     }
 
-    const prev = parseNumericCount_(rawCountVal);
+    const parsedCell = parseOptionalNumericCount_(rawCountVal);
+    const prev = parsedCell !== null ? parsedCell : 0;
     const normKey = normalizeKey_(rawName);
     const defaultSteps = inferDefaultSteps_(rawHint, rawFormula);
     const custom = savedSteps && savedSteps[normKey] ? savedSteps[normKey] : null;
@@ -344,6 +460,8 @@ function parseInventoryRows_(sheet, savedSteps) {
       name: rawName,
       hint: rawHint,
       prev: prev,
+      cellValue: parsedCell,
+      cellFormula: rawFormula,
       primaryStep: primaryStep,
       secondaryStep: secondaryStep,
     });
@@ -404,14 +522,20 @@ function inferDefaultSteps_(hint, formula) {
   return { primaryStep: 1, secondaryStep: 5 };
 }
 
-function parseNumericCount_(val) {
+/**
+ * Returns a rounded number if cell has a numeric value (including 0), or null if blank.
+ */
+function parseOptionalNumericCount_(val) {
+  if (val === '' || val === null || val === undefined) {
+    return null;
+  }
   if (typeof val === 'number' && isFinite(val)) {
     return roundSafe_(val);
   }
-  const str = String(val == null ? '' : val).trim();
-  if (!str) return 0;
+  const str = String(val).trim();
+  if (!str) return null;
   const num = Number(str);
-  return isFinite(num) ? roundSafe_(num) : 0;
+  return isFinite(num) ? roundSafe_(num) : null;
 }
 
 function loadSavedSteps_() {

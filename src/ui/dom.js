@@ -62,12 +62,15 @@ export function queryDom() {
     btnOpenSettings: byId('btn-open-settings'),
     btnCloseReview: byId('btn-close-review'),
     btnOpenWebhook: byId('btn-open-webhook'),
+    reviewSubmitLabel: byId('review-submit-label'),
     btnOpenReset: byId('btn-open-reset'),
 
     // Submit / Webhook modal
     webhookModal: byId('webhook-modal'),
+    webhookHeading: byId('webhook-heading'),
     webhookSubtitle: byId('webhook-subtitle'),
     webhookPreviewView: byId('webhook-preview-view'),
+    webhookOverrideWarn: byId('webhook-override-warn'),
     webhookError: byId('webhook-error'),
     webhookEndpointLabel: byId('webhook-endpoint-label'),
     webhookJsonCode: byId('webhook-json-code'),

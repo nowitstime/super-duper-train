@@ -95,8 +95,10 @@ function bootstrap() {
       }
 
       refreshAllViews();
-      if (announceSuccess) {
-        showToast(`Synced ${result.count} items from ${result.sourceSheet}`);
+      if (result.hydratedCount > 0) {
+        showToast(`Resumed ${result.hydratedCount} / ${result.count} counts from ${result.todaySheetName}`);
+      } else if (announceSuccess) {
+        showToast(`Synced ${result.count} items (prev: ${result.priorSheet || result.sourceSheet})`);
       }
     } catch (err) {
       console.warn('Startup sheet sync skipped (offline or unreachable):', err);

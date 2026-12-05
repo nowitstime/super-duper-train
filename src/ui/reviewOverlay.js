@@ -14,8 +14,25 @@ export function createReviewOverlay(dom, { onClose, onOpenWebhook, onOpenReset, 
   function render() {
     const items = getItems();
     const confirmedCount = items.filter((item) => getEntry(item.id).touched).length;
-    const sourceLabel = state.isLive && state.sourceSheet ? state.sourceSheet : 'Demo Mode';
+
+    let sourceLabel = 'Demo Mode';
+    if (state.isLive) {
+      if (state.todaySheetExists && state.todaySheetName) {
+        sourceLabel = state.priorSheet
+          ? `${state.todaySheetName} (prev: ${state.priorSheet})`
+          : state.todaySheetName;
+      } else {
+        sourceLabel = state.priorSheet
+          ? `Prev: ${state.priorSheet}`
+          : (state.sourceSheet || 'Live Sheet');
+      }
+    }
+
     dom.reviewSubtitle.textContent = `${confirmedCount} / ${items.length} confirmed • ${sourceLabel}`;
+    dom.reviewSubmitLabel.textContent = (state.isLive && state.todaySheetExists && state.todaySheetName)
+      ? `Update ${state.todaySheetName}`
+      : 'Create Weekly Sheet';
+
     dom.reviewList.textContent = '';
 
     items.forEach((item, idx) => {

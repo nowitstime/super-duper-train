@@ -244,7 +244,7 @@
           <svg class="icon-sm" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
           </svg>
-          <span>Create Weekly Sheet</span>
+          <span id="review-submit-label">Create Weekly Sheet</span>
         </button>
         <button id="btn-open-reset" type="button" class="hw-btn btn-reset-full">
           Reset Counts
@@ -270,6 +270,7 @@
         <div class="modal-body no-scrollbar">
           <!-- Preview State -->
           <div id="webhook-preview-view">
+            <div id="webhook-override-warn" class="modal-alert modal-alert--warn hidden" role="status"></div>
             <div id="webhook-error" class="modal-alert modal-alert--error hidden" role="alert"></div>
             <div class="code-panel">
               <div class="code-panel__bar">

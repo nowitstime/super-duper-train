@@ -1,4 +1,5 @@
 import { DEFAULT_ITEMS, STORAGE_KEY } from '../config/defaults.js';
+import { hydrateEntryFromSheet } from './formula.js';
 import { roundSafe } from './math.js';
 
 /**
@@ -26,10 +27,14 @@ export function createEmptyEntry() {
 export const state = {
   items: [...DEFAULT_ITEMS],
   isLive: false,
+  todaySheetName: '',
+  todaySheetExists: false,
+  priorSheet: '',
   sourceSheet: '',
   spreadsheetTitle: '',
   spreadsheetUrl: '',
   lastSyncedAt: '',
+  hasDirtyEdits: false,
   currentIndex: 0,
   soundEnabled: true,
   steps: {},   // keyed by item.id
@@ -48,10 +53,14 @@ export function loadState(storage = globalThis.localStorage) {
     if (Array.isArray(parsed.items) && parsed.items.length > 0 && parsed.isLive) {
       state.items = parsed.items;
       state.isLive = true;
+      state.todaySheetName = typeof parsed.todaySheetName === 'string' ? parsed.todaySheetName : '';
+      state.todaySheetExists = Boolean(parsed.todaySheetExists);
+      state.priorSheet = typeof parsed.priorSheet === 'string' ? parsed.priorSheet : '';
       state.sourceSheet = typeof parsed.sourceSheet === 'string' ? parsed.sourceSheet : '';
       state.spreadsheetTitle = typeof parsed.spreadsheetTitle === 'string' ? parsed.spreadsheetTitle : '';
       state.spreadsheetUrl = typeof parsed.spreadsheetUrl === 'string' ? parsed.spreadsheetUrl : '';
       state.lastSyncedAt = typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : '';
+      state.hasDirtyEdits = Boolean(parsed.hasDirtyEdits);
     }
 
     if (Number.isInteger(parsed.currentIndex)) {
@@ -78,10 +87,14 @@ export function saveState(storage = globalThis.localStorage) {
     const snapshot = {
       items: state.isLive ? state.items : undefined,
       isLive: state.isLive,
+      todaySheetName: state.todaySheetName,
+      todaySheetExists: state.todaySheetExists,
+      priorSheet: state.priorSheet,
       sourceSheet: state.sourceSheet,
       spreadsheetTitle: state.spreadsheetTitle,
       spreadsheetUrl: state.spreadsheetUrl,
       lastSyncedAt: state.lastSyncedAt,
+      hasDirtyEdits: state.hasDirtyEdits,
       currentIndex: state.currentIndex,
       soundEnabled: state.soundEnabled,
       steps: state.steps,
@@ -147,22 +160,30 @@ export function getEntry(itemId) {
 
 /**
  * Applies a freshly fetched live Google Sheets catalog.
- * If a newer sheet tab exists while the user has unsaved local taps, returns
- * `{ applied: false, conflict: true }` unless `forceDiscardCounts` is true.
+ *
+ * - Always keeps `prev` ("Last week") from the most recent non-today inventory tab (`priorSheet`).
+ * - When today's sheet already exists (`todaySheetExists`), hydrates any already-entered items
+ *   so partial progress is restored while untouched items stay blank/ready to count.
+ * - Preserves unsubmitted local taps if a new day started before the prior session was submitted,
+ *   unless `forceDiscardCounts` is true.
  */
 export function applyLiveCatalog(catalog, { forceDiscardCounts = false } = {}) {
-  const isNewerSheet =
-    state.isLive &&
-    Boolean(state.sourceSheet) &&
-    Boolean(catalog.sourceSheet) &&
-    catalog.sourceSheet !== state.sourceSheet;
+  const incomingTodayName = catalog.todaySheetName || '';
+  const prevTodayName = state.todaySheetName || '';
 
-  if (isNewerSheet && hasUnsavedCounts() && !forceDiscardCounts) {
+  const isDifferentDay =
+    state.isLive &&
+    Boolean(prevTodayName) &&
+    Boolean(incomingTodayName) &&
+    incomingTodayName !== prevTodayName;
+
+  // Only warn on conflict if the user has UNSUBMITTED local edits from a previous day
+  if (isDifferentDay && state.hasDirtyEdits && hasUnsavedCounts() && !forceDiscardCounts) {
     return {
       applied: false,
       conflict: true,
-      currentSheet: state.sourceSheet,
-      incomingSheet: catalog.sourceSheet,
+      currentSheet: prevTodayName || state.sourceSheet,
+      incomingSheet: incomingTodayName || catalog.sourceSheet,
     };
   }
 
@@ -173,7 +194,6 @@ export function applyLiveCatalog(catalog, { forceDiscardCounts = false } = {}) {
     ? normalizeItemName(prevItems[state.currentIndex].name)
     : '';
 
-  // Map previous entries & steps by id and normalized name so reloading same sheet preserves progress
   const oldEntryById = {};
   const oldEntryByName = {};
   const oldStepsById = {};
@@ -191,38 +211,56 @@ export function applyLiveCatalog(catalog, { forceDiscardCounts = false } = {}) {
     }
   });
 
-  const keepEntries = state.isLive && !isNewerSheet && !forceDiscardCounts;
+  const isSameDaySession = state.isLive && !isDifferentDay;
+  // Preserve local touched entries when the user has unsaved local edits on the same day
+  const keepLocalEdits = isSameDaySession && state.hasDirtyEdits && !forceDiscardCounts;
+
   const nextEntries = {};
   const nextSteps = {};
+  let hydratedCount = 0;
 
   catalog.items.forEach((item) => {
     const norm = normalizeItemName(item.name);
-    if (keepEntries) {
-      const matchedEntry = oldEntryById[item.id] || oldEntryByName[norm];
-      if (matchedEntry && matchedEntry.touched) {
-        nextEntries[item.id] = matchedEntry;
-      }
+    const localEntry = oldEntryById[item.id] || oldEntryByName[norm];
+    const sheetEntry = catalog.todaySheetExists
+      ? hydrateEntryFromSheet(item.todayValue, item.todayFormula, item.prev)
+      : null;
+
+    if (keepLocalEdits && localEntry && localEntry.touched) {
+      nextEntries[item.id] = localEntry;
+    } else if (sheetEntry) {
+      nextEntries[item.id] = sheetEntry;
+      hydratedCount++;
+    } else if (keepLocalEdits && localEntry) {
+      nextEntries[item.id] = localEntry;
     }
 
-    // Preserve local step overrides if user edited them before submitting
     const matchedStep = oldStepsById[item.id] || oldStepsByName[norm];
-    if (matchedStep && keepEntries) {
+    if (matchedStep && keepLocalEdits) {
       nextSteps[item.id] = matchedStep;
     }
   });
 
   state.items = catalog.items;
   state.isLive = true;
+  state.todaySheetName = incomingTodayName;
+  state.todaySheetExists = Boolean(catalog.todaySheetExists);
+  state.priorSheet = catalog.priorSheet || catalog.sourceSheet || '';
   state.sourceSheet = catalog.sourceSheet || '';
   state.spreadsheetTitle = catalog.spreadsheetTitle || '';
   state.spreadsheetUrl = catalog.spreadsheetUrl || '';
   state.lastSyncedAt = new Date().toISOString();
   state.entries = nextEntries;
   state.steps = nextSteps;
+  state.hasDirtyEdits = keepLocalEdits ? state.hasDirtyEdits : false;
 
-  if (keepEntries && currentNameKey) {
+  if (keepLocalEdits && currentNameKey) {
     const foundIdx = state.items.findIndex((it) => normalizeItemName(it.name) === currentNameKey);
     state.currentIndex = foundIdx >= 0 ? foundIdx : Math.min(state.currentIndex, state.items.length - 1);
+  } else if (hydratedCount > 0 && hydratedCount < state.items.length) {
+    // Jump right to the first untouched item so the user can resume partial progress effortlessly
+    const firstUntouchedIdx = state.items.findIndex((it) => !(nextEntries[it.id] && nextEntries[it.id].touched));
+    state.currentIndex = firstUntouchedIdx >= 0 ? firstUntouchedIdx : 0;
   } else {
     state.currentIndex = 0;
   }
@@ -233,48 +271,51 @@ export function applyLiveCatalog(catalog, { forceDiscardCounts = false } = {}) {
     applied: true,
     conflict: false,
     count: state.items.length,
+    hydratedCount,
+    todaySheetExists: state.todaySheetExists,
+    todaySheetName: state.todaySheetName,
+    priorSheet: state.priorSheet,
     sourceSheet: state.sourceSheet,
   };
 }
 
 /**
- * Post-submit weekly rollover:
- * Updates each submitted item's `prev` ("Last week") baseline to the newly submitted total,
- * clears active counts back to untouched 0, updates sheet metadata, and returns to item 1.
+ * Marks today's inventory submission as saved while keeping active counts AND
+ * prior-week (`prev`) baselines intact so you can resume counting remaining items
+ * and override today's tab anytime later the same day.
  */
-export function rolloverAfterSubmit(submittedItems, { sheetName = '', sheetUrl = '' } = {}) {
-  const totalByRow = {};
-  const totalByName = {};
-
-  (submittedItems || []).forEach((it) => {
-    if (typeof it.calculatedTotal === 'number' && Number.isFinite(it.calculatedTotal)) {
-      totalByRow[it.row] = roundSafe(it.calculatedTotal);
-      totalByName[normalizeItemName(it.name)] = roundSafe(it.calculatedTotal);
-    }
-  });
-
+export function markSubmittedToday({ sheetName = '', sheetUrl = '' } = {}) {
+  // Bake any custom steps into the item baselines
   state.items = state.items.map((item) => {
-    const norm = normalizeItemName(item.name);
-    const updatedPrev = Object.prototype.hasOwnProperty.call(totalByRow, item.row)
-      ? totalByRow[item.row]
-      : (Object.prototype.hasOwnProperty.call(totalByName, norm) ? totalByName[norm] : item.prev);
-
-    // Bake any saved custom steps into the item baseline as well
     const { primaryStep, secondaryStep } = getItemSteps(item);
-
     return {
       ...item,
-      prev: updatedPrev,
       primaryStep,
       secondaryStep,
     };
   });
 
-  if (sheetName) state.sourceSheet = sheetName;
-  if (sheetUrl) state.spreadsheetUrl = sheetUrl;
+  if (sheetName) {
+    state.todaySheetName = sheetName;
+    state.sourceSheet = sheetName;
+  }
+  if (sheetUrl) {
+    state.spreadsheetUrl = sheetUrl;
+  }
+
+  state.todaySheetExists = true;
+  state.hasDirtyEdits = false;
   state.lastSyncedAt = new Date().toISOString();
-  state.entries = {};
-  state.currentIndex = 0;
+  saveState();
+}
+
+/**
+ * Updates todaySheetExists flag (e.g., when POST detects another teammate already created today's tab).
+ */
+export function markTodaySheetExists({ sheetName = '', sheetUrl = '' } = {}) {
+  if (sheetName) state.todaySheetName = sheetName;
+  if (sheetUrl) state.spreadsheetUrl = sheetUrl;
+  state.todaySheetExists = true;
   saveState();
 }
 
@@ -284,10 +325,14 @@ export function rolloverAfterSubmit(submittedItems, { sheetName = '', sheetUrl =
 export function resetToDemoCatalog() {
   state.items = [...DEFAULT_ITEMS];
   state.isLive = false;
+  state.todaySheetName = '';
+  state.todaySheetExists = false;
+  state.priorSheet = '';
   state.sourceSheet = '';
   state.spreadsheetTitle = '';
   state.spreadsheetUrl = '';
   state.lastSyncedAt = '';
+  state.hasDirtyEdits = false;
   state.entries = {};
   state.steps = {};
   state.currentIndex = 0;
@@ -300,6 +345,7 @@ export function addStepToCurrent(stepAmount) {
   entry.stack.push(roundSafe(stepAmount));
   entry.touched = true;
   entry.keptPrev = false;
+  state.hasDirtyEdits = true;
   saveState();
   return entry;
 }
@@ -327,6 +373,7 @@ export function undoOrConfirmZeroCurrent() {
     entry.touched = true;
   }
 
+  state.hasDirtyEdits = true;
   saveState();
   return entry;
 }
@@ -334,6 +381,7 @@ export function undoOrConfirmZeroCurrent() {
 export function clearCurrentItem() {
   const item = getCurrentItem();
   state.entries[item.id] = createEmptyEntry();
+  state.hasDirtyEdits = true;
   saveState();
   return item;
 }
@@ -345,6 +393,7 @@ export function loadPrevForCurrent() {
   entry.stack = [];
   entry.touched = true;
   entry.keptPrev = true;
+  state.hasDirtyEdits = true;
   saveState();
   return entry;
 }
@@ -358,6 +407,7 @@ export function confirmKeepIfUntouched() {
     entry.stack = [];
     entry.touched = true;
     entry.keptPrev = true;
+    state.hasDirtyEdits = true;
   }
 
   saveState();
@@ -378,5 +428,6 @@ export function toggleSound() {
 export function resetAllCounts() {
   state.entries = {};
   state.currentIndex = 0;
+  state.hasDirtyEdits = true;
   saveState();
 }

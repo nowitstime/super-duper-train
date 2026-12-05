@@ -21,7 +21,11 @@ A **fast, one-handed, offline-capable mobile web app (PWA)** for weekly supply i
 - **Keep existing Sheet layout untouched:** Do not require reformatting the spreadsheet. Every week, Apps Script duplicates the latest inventory sheet so all colors, borders, headers, and downstream formulas stay intact.
 - **Auto-detect rows in `Code.gs`:** Simple top-level config constants (`ITEM_NAME_COL`, `COUNT_COL`, `START_ROW`, etc.) let `doGet()` auto-detect section header rows (Categories), item rows underneath, and skip blank/title/total rows.
 - **Newest tab on the far left, named `MM/DD Inventory`:** Each submission places the new tab at index `0` (Tab 1) named e.g. `12/05 Inventory`.
-- **Same-day resubmission safety:** If today's `MM/DD Inventory` already exists, create `MM/DD Inventory (2)` (incrementing as needed) — never overwrite an existing tab.
+- **Same-day resubmit override & partial progress:**
+  - Submitting partial progress on the same day saves your entered counts to today's `MM/DD Inventory` tab (leaving untouched rows blank) while keeping your active counts loaded locally.
+  - Reloading or opening the app from another device later the **same day** keeps `Last week` (`prev`) pulled from the **most recent non-today inventory tab** (even though it's hidden), hydrates any already-entered rows from today's tab back into active counts, and jumps to the first untouched item so you can pick up right where you left off.
+  - Resubmitting on the same day prompts to confirm overriding today's `MM/DD Inventory` tab in-place (no `(2)` duplicate tabs).
+  - On a **new day** (e.g., next week), today's tab does not exist yet, so the prior submitted tab automatically becomes the new `Last week` baseline and counts start fresh at untouched `0`.
 - **Hide older inventory tabs only:** After creating the new tab, hide all older tabs matching the inventory naming pattern so only the newest weekly tab stays visible. **Non-inventory tabs** (e.g., Summary, Template, Charts) are never hidden or modified.
 - **Formulas & untouched rows:**
   - Multi-tap counts write Google Sheets formulas (e.g., `=2*24+12`); single-step, kept, or confirmed-zero items write plain numbers (`60`, `0`).

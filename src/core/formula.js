@@ -9,6 +9,93 @@ export function getEntryTotal(entry) {
 }
 
 /**
+ * Hydrates a local item entry from a value/formula already saved on today's sheet.
+ * Returns null if the sheet cell is blank (meaning the item is still untouched today).
+ */
+export function hydrateEntryFromSheet(todayValue, todayFormula = '', prevValue = 0) {
+  if (todayValue === null || todayValue === undefined || !Number.isFinite(Number(todayValue))) {
+    return null;
+  }
+
+  const numericVal = roundSafe(Number(todayValue));
+
+  if (numericVal === 0) {
+    return {
+      base: 0,
+      stack: [],
+      touched: true,
+      keptPrev: false,
+    };
+  }
+
+  // Attempt to unpack simple additive/multiplicative formulas like "=2*24+12+0.5" into tap stacks
+  const formula = String(todayFormula || '').trim();
+  if (formula.startsWith('=')) {
+    const rhs = formula.slice(1).trim();
+    if (/^[0-9.*+\s]+$/.test(rhs)) {
+      const terms = rhs.split('+').map((t) => t.trim()).filter(Boolean);
+      const stack = [];
+      let valid = terms.length > 0;
+
+      for (const term of terms) {
+        if (term.includes('*')) {
+          const parts = term.split('*').map((p) => p.trim());
+          if (parts.length !== 2) {
+            valid = false;
+            break;
+          }
+          const qty = Number(parts[0]);
+          const step = Number(parts[1]);
+          if (
+            Number.isInteger(qty) &&
+            qty > 0 &&
+            qty <= 200 &&
+            Number.isFinite(step) &&
+            step > 0 &&
+            stack.length + qty <= 250
+          ) {
+            for (let i = 0; i < qty; i++) {
+              stack.push(roundSafe(step));
+            }
+          } else {
+            valid = false;
+            break;
+          }
+        } else {
+          const val = Number(term);
+          if (Number.isFinite(val) && val > 0 && stack.length < 250) {
+            stack.push(roundSafe(val));
+          } else {
+            valid = false;
+            break;
+          }
+        }
+      }
+
+      if (valid && stack.length > 0) {
+        const sum = roundSafe(stack.reduce((acc, v) => acc + v, 0));
+        if (Math.abs(sum - numericVal) < 0.001) {
+          return {
+            base: 0,
+            stack,
+            touched: true,
+            keptPrev: false,
+          };
+        }
+      }
+    }
+  }
+
+  const cleanPrev = Number.isFinite(Number(prevValue)) ? roundSafe(Number(prevValue)) : 0;
+  return {
+    base: numericVal,
+    stack: [],
+    touched: true,
+    keptPrev: numericVal === cleanPrev && !formula,
+  };
+}
+
+/**
  * Groups an entry's tap stack into clean display text and Google Sheets formula strings.
  * Example: [12, 12, 0.5] -> display "2×12 + 0.5", sheetValue "=2*12+0.5"
  * Example: [0.5, 0.5, 0.5] -> display "3×0.5", sheetValue "=3*0.5"

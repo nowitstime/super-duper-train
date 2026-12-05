@@ -3,7 +3,7 @@
  * Uses relative paths so it works identically at `/` and GitHub Pages `/<repo>/`.
  */
 
-const CACHE_NAME = 'supply-tally-v2';
+const CACHE_NAME = 'supply-tally-v3';
 
 const APP_SHELL_ASSETS = [
   './',

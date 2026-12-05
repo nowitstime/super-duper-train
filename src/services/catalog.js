@@ -1,8 +1,8 @@
 import { roundSafe } from '../core/math.js';
 
 /**
- * Fetches the live inventory catalog and shared custom steps from the deployed
- * Google Apps Script Web App (doGet).
+ * Fetches the live inventory catalog, prior non-today baseline numbers,
+ * any same-day saved progress, and shared custom steps from Apps Script (doGet).
  */
 export async function fetchLiveCatalog({ apiUrl, secretKey = '' }) {
   const trimmedUrl = String(apiUrl || '').trim();
@@ -52,6 +52,11 @@ export async function fetchLiveCatalog({ apiUrl, secretKey = '' }) {
     const location = String(raw.location || '').trim();
     const hint = String(raw.hint || '').trim();
     const prev = Number.isFinite(Number(raw.prev)) ? roundSafe(Number(raw.prev)) : 0;
+    const hasTodayVal = raw.todayValue !== null && raw.todayValue !== undefined && raw.todayValue !== '';
+    const todayValue = hasTodayVal && Number.isFinite(Number(raw.todayValue))
+      ? roundSafe(Number(raw.todayValue))
+      : null;
+    const todayFormula = typeof raw.todayFormula === 'string' ? raw.todayFormula.trim() : '';
     const primaryStep = Number(raw.primaryStep) > 0 ? roundSafe(Number(raw.primaryStep)) : 1;
     const secondaryStep = Number(raw.secondaryStep) > 0 ? roundSafe(Number(raw.secondaryStep)) : 5;
 
@@ -63,6 +68,8 @@ export async function fetchLiveCatalog({ apiUrl, secretKey = '' }) {
       name,
       hint,
       prev,
+      todayValue,
+      todayFormula,
       primaryStep,
       secondaryStep,
     };
@@ -70,8 +77,11 @@ export async function fetchLiveCatalog({ apiUrl, secretKey = '' }) {
 
   return {
     spreadsheetTitle: String(data.spreadsheetTitle || 'Inventory Sheet').trim(),
+    todaySheetName: String(data.todaySheetName || '').trim(),
+    todaySheetExists: Boolean(data.todaySheetExists),
     sourceSheet: String(data.sourceSheet || '').trim(),
     sourceSheetId: data.sourceSheetId ?? null,
+    priorSheet: String(data.priorSheet || data.sourceSheet || '').trim(),
     spreadsheetUrl: String(data.spreadsheetUrl || '').trim(),
     items: normalizedItems,
   };

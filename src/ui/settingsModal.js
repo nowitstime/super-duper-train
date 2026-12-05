@@ -49,8 +49,10 @@ export function createSettingsModal(dom, { onCatalogUpdated, showToast }) {
     dom.settingsStatus.classList.remove('settings-status--demo', 'settings-status--live');
     if (hasUrl && state.isLive) {
       dom.settingsStatus.classList.add('settings-status--live');
-      const tab = state.sourceSheet || 'Live Sheet';
-      dom.settingsStatusText.textContent = `Connected • ${tab} (${state.items.length} items)`;
+      const tab = state.todaySheetExists && state.todaySheetName
+        ? `${state.todaySheetName} (prev: ${state.priorSheet || 'none'})`
+        : `${state.priorSheet || state.sourceSheet || 'Live Sheet'} (${state.items.length} items)`;
+      dom.settingsStatusText.textContent = `Connected • ${tab}`;
     } else if (hasUrl) {
       dom.settingsStatus.classList.add('settings-status--demo');
       dom.settingsStatusText.textContent = 'URL saved — tap Save & Sync to pull items';
@@ -113,7 +115,11 @@ export function createSettingsModal(dom, { onCatalogUpdated, showToast }) {
       sfx.nextOrKeep();
       renderStatus();
       onCatalogUpdated();
-      showToast(`Loaded ${result.count} items from ${result.sourceSheet}`);
+      showToast(
+        result.hydratedCount > 0
+          ? `Restored ${result.hydratedCount} of ${result.count} counts from ${result.todaySheetName}`
+          : `Loaded ${result.count} items (prev: ${result.priorSheet || result.sourceSheet})`,
+      );
       dom.settingsModal.classList.add('hidden');
     } catch (err) {
       console.error('Failed to sync live catalog:', err);

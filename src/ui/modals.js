@@ -1,15 +1,23 @@
-import { getItems, resetAllCounts, rolloverAfterSubmit } from '../core/state.js';
+import {
+  getItems,
+  markSubmittedToday,
+  markTodaySheetExists,
+  resetAllCounts,
+  state,
+} from '../core/state.js';
 import { sfx } from '../services/audio.js';
 import { isSheetConfigured } from '../services/config.js';
 import { buildWebhookPayload, submitWebhookPayload } from '../services/webhook.js';
 
 /**
- * Create Weekly Sheet modal (preview, retryable error handling, post-submit rollover & Open Sheet)
+ * Create/Update Weekly Sheet modal (with same-day resubmit override prompt,
+ * retryable error handling, preserved partial progress & Open Sheet button)
  * plus Reset Counts confirmation modal.
  */
 export function createModals(dom, { onResetComplete, onSubmitComplete, showToast }) {
   let latestPayload = null;
   let isSubmitting = false;
+  let needsOverrideConfirm = false;
 
   function isWebhookOpen() {
     return !dom.webhookModal.classList.contains('hidden');
@@ -26,19 +34,44 @@ export function createModals(dom, { onResetComplete, onSubmitComplete, showToast
     dom.webhookFooterSuccess.classList.add('hidden');
   }
 
-  function showSuccessMode(result) {
+  function applyOverridePromptState(sheetName, configured) {
+    if (needsOverrideConfirm && configured) {
+      dom.webhookHeading.textContent = 'Resubmit Today\'s Sheet?';
+      dom.webhookOverrideWarn.textContent =
+        `${sheetName} already exists for today. Resubmitting will override today's counts in-place (your prior week's sheet stays unchanged).`;
+      dom.webhookOverrideWarn.classList.remove('hidden');
+      dom.sendWebhookLabel.textContent = `Override ${sheetName}`;
+    } else {
+      dom.webhookHeading.textContent = 'Create Weekly Sheet';
+      dom.webhookOverrideWarn.textContent = '';
+      dom.webhookOverrideWarn.classList.add('hidden');
+      dom.sendWebhookLabel.textContent = configured ? 'Create Weekly Sheet' : 'Simulate Submit';
+    }
+  }
+
+  function showSuccessMode(result, totalItems) {
     dom.webhookPreviewView.classList.add('hidden');
     dom.webhookFooterPreview.classList.add('hidden');
     dom.webhookSuccessView.classList.remove('hidden');
     dom.webhookFooterSuccess.classList.remove('hidden');
 
     const tabName = result.sheetName || 'Weekly Inventory';
-    dom.webhookSuccessTitle.textContent = result.simulated
-      ? `${tabName} (Demo Preview)`
-      : `${tabName} Created!`;
-    dom.webhookSuccessDesc.textContent = result.simulated
-      ? `Simulated ${result.updatedCount} items. Connect your Apps Script URL in Settings to write live tabs.`
-      : `Saved ${result.updatedCount} items to Tab 1 and hid older inventory tabs. Next week's baseline is ready.`;
+    const remaining = Math.max(0, totalItems - result.updatedCount);
+
+    if (result.simulated) {
+      dom.webhookHeading.textContent = 'Demo Preview';
+      dom.webhookSuccessTitle.textContent = `${tabName} (Demo)`;
+      dom.webhookSuccessDesc.textContent =
+        `Simulated ${result.updatedCount} of ${totalItems} items. Connect your Apps Script URL in Settings to sync live.`;
+    } else {
+      dom.webhookHeading.textContent = result.updated ? 'Sheet Updated' : 'Sheet Created';
+      dom.webhookSuccessTitle.textContent = result.updated
+        ? `${tabName} Updated!`
+        : `${tabName} Created!`;
+      dom.webhookSuccessDesc.textContent = remaining > 0
+        ? `Saved ${result.updatedCount} of ${totalItems} items (${remaining} still blank). Your progress stays loaded — finish the rest and resubmit anytime today.`
+        : `All ${result.updatedCount} items saved to ${tabName} at Tab 1. Older inventory tabs are hidden.`;
+    }
 
     if (result.sheetUrl) {
       dom.btnOpenCreatedSheet.href = result.sheetUrl;
@@ -63,8 +96,11 @@ export function createModals(dom, { onResetComplete, onSubmitComplete, showToast
     const items = getItems();
     const configured = isSheetConfigured();
     latestPayload = buildWebhookPayload();
+    needsOverrideConfirm = configured && Boolean(state.todaySheetExists);
+
     setError('');
     showPreviewMode();
+    applyOverridePromptState(latestPayload.sheetName, configured);
 
     const untouchedCount = items.length - latestPayload.items.length;
     if (latestPayload.items.length === 0) {
@@ -79,7 +115,6 @@ export function createModals(dom, { onResetComplete, onSubmitComplete, showToast
       ? 'POST Apps Script Web App'
       : 'DEMO MODE (not connected)';
     dom.webhookJsonCode.textContent = JSON.stringify(latestPayload, null, 2);
-    dom.sendWebhookLabel.textContent = configured ? 'Create Weekly Sheet' : 'Simulate Submit';
     dom.btnSendWebhook.disabled = latestPayload.items.length === 0;
     dom.sendWebhookSpinner.classList.add('hidden');
     dom.webhookModal.classList.remove('hidden');
@@ -115,26 +150,47 @@ export function createModals(dom, { onResetComplete, onSubmitComplete, showToast
   async function handleSendWebhook() {
     if (!latestPayload || latestPayload.items.length === 0 || isSubmitting) return;
 
+    const configured = isSheetConfigured();
+    const totalItems = getItems().length;
+
     isSubmitting = true;
     setError('');
     dom.btnSendWebhook.disabled = true;
     dom.btnCancelWebhook.disabled = true;
-    dom.sendWebhookLabel.textContent = 'Creating Sheet...';
+    dom.sendWebhookLabel.textContent = needsOverrideConfirm ? 'Updating Sheet...' : 'Creating Sheet...';
     dom.sendWebhookSpinner.classList.remove('hidden');
 
     try {
-      const result = await submitWebhookPayload(latestPayload);
+      const result = await submitWebhookPayload(latestPayload, {
+        overwriteIfExists: needsOverrideConfirm,
+      });
 
-      // Rollover counts to next week's baseline immediately on success
-      rolloverAfterSubmit(latestPayload.items, {
+      // Server detected today's tab already exists (e.g. created from another device) -> ask to confirm override
+      if (result.exists) {
+        needsOverrideConfirm = true;
+        markTodaySheetExists({
+          sheetName: result.sheetName,
+          sheetUrl: result.sheetUrl,
+        });
+        applyOverridePromptState(result.sheetName, configured);
+        showToast(`${result.sheetName} exists — tap Override to update`);
+        return;
+      }
+
+      // Mark saved for today while preserving active progress & prior-week baselines
+      markSubmittedToday({
         sheetName: result.sheetName,
         sheetUrl: result.sheetUrl,
       });
 
       sfx.nextOrKeep();
-      showSuccessMode(result);
+      showSuccessMode(result, totalItems);
       if (onSubmitComplete) onSubmitComplete(result);
-      showToast(result.simulated ? 'Demo rollover complete' : `Created ${result.sheetName}`);
+      showToast(
+        result.simulated
+          ? 'Demo submit complete'
+          : (result.updated ? `Updated ${result.sheetName}` : `Created ${result.sheetName}`),
+      );
     } catch (err) {
       console.error('Weekly sheet submission failed:', err);
       const msg = err && err.message ? err.message : 'Network error while reaching Google Sheets.';

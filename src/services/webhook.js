@@ -1,5 +1,5 @@
 import { buildFormulaInfo, getEntryTotal } from '../core/formula.js';
-import { getEntry, getItems, getNormalizedCustomSteps } from '../core/state.js';
+import { getEntry, getItems, getNormalizedCustomSteps, state } from '../core/state.js';
 import { loadConnectionConfig } from './config.js';
 
 /**
@@ -32,7 +32,7 @@ export function buildWebhookPayload() {
 
   return {
     timestamp: new Date().toISOString(),
-    sheetName: formatWeeklySheetName(),
+    sheetName: state.todaySheetName || formatWeeklySheetName(),
     items,
     steps: getNormalizedCustomSteps(),
   };
@@ -41,8 +41,12 @@ export function buildWebhookPayload() {
 /**
  * Submits the payload to the configured Apps Script Web App using CORS-safe text/plain,
  * or runs a local simulation in Demo Mode when no Web App URL is configured.
+ *
+ * When `overwriteIfExists` is false and today's sheet already exists on the server,
+ * returns `{ ok: false, exists: true, sheetName, sheetUrl }` so the UI can ask the user
+ * to confirm overriding today's tab.
  */
-export async function submitWebhookPayload(payload) {
+export async function submitWebhookPayload(payload, { overwriteIfExists = false } = {}) {
   const { apiUrl, secretKey } = loadConnectionConfig();
 
   if (!apiUrl) {
@@ -50,13 +54,19 @@ export async function submitWebhookPayload(payload) {
     return {
       simulated: true,
       ok: true,
+      exists: false,
+      updated: overwriteIfExists,
       sheetName: payload.sheetName || formatWeeklySheetName(),
       sheetUrl: '',
       updatedCount: payload.items.length,
     };
   }
 
-  const bodyObj = secretKey ? { key: secretKey, ...payload } : payload;
+  const bodyObj = {
+    ...(secretKey ? { key: secretKey } : {}),
+    ...payload,
+    overwriteIfExists: Boolean(overwriteIfExists),
+  };
 
   const response = await fetch(apiUrl, {
     method: 'POST',
@@ -77,13 +87,25 @@ export async function submitWebhookPayload(payload) {
     throw new Error('Apps Script did not return valid JSON. Check deployment access ("Anyone").');
   }
 
+  if (data && data.code === 'SHEET_EXISTS') {
+    return {
+      simulated: false,
+      ok: false,
+      exists: true,
+      sheetName: data.sheetName || payload.sheetName,
+      sheetUrl: data.sheetUrl || '',
+    };
+  }
+
   if (!data || data.ok !== true) {
-    throw new Error((data && data.error) || 'Failed to create weekly inventory sheet.');
+    throw new Error((data && data.error) || 'Failed to save weekly inventory sheet.');
   }
 
   return {
     simulated: false,
     ok: true,
+    exists: false,
+    updated: Boolean(data.updated),
     sheetName: data.sheetName || payload.sheetName,
     sheetUrl: data.sheetUrl || '',
     updatedCount: typeof data.updatedCount === 'number' ? data.updatedCount : payload.items.length,
