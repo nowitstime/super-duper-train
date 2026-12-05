@@ -3,7 +3,7 @@
  * Uses relative paths so it works identically at `/` and GitHub Pages `/<repo>/`.
  */
 
-const CACHE_NAME = 'supply-tally-v3';
+const CACHE_NAME = 'supply-tally-v5';
 
 const APP_SHELL_ASSETS = [
   './',
@@ -83,20 +83,27 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first for same-origin app assets, with background network fallback
+  // Stale-while-revalidate for same-origin app assets: answer instantly from cache,
+  // but always refresh the cached copy in the background so a deploy reaches phones
+  // on the next launch even if CACHE_NAME wasn't bumped (and JS never lags the HTML
+  // by more than one launch).
   event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached;
-
-      return fetch(request)
+    caches.open(CACHE_NAME).then(async (cache) => {
+      const cached = await cache.match(request);
+      const network = fetch(request)
         .then((response) => {
           if (response && response.status === 200 && response.type === 'basic') {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+            cache.put(request, response.clone());
           }
           return response;
         })
-        .catch(() => caches.match('./index.html'));
+        .catch(() => cached || caches.match('./index.html'));
+
+      if (cached) {
+        event.waitUntil(network.catch(() => {}));
+        return cached;
+      }
+      return network;
     }),
   );
 });

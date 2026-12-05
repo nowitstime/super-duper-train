@@ -8,10 +8,11 @@ A zero-build, offline-first Progressive Web App designed for rapid one-handed we
 
 - **Hardware-Counter Ergonomics**: Locked `100dvh` 3-zone layout (Readout, Action Pad, Asymmetric Navigation) with zero accidental zoom or text selection.
 - **Tap & Hold Step Picker**: Hold the Primary (`+24`) or Secondary (`+1`) button for `450ms` to pick a preset or custom decimal step per item, with automatic collision swapping.
-- **Dedicated `+0.5` Half-Unit Button**: Fast partial-case counting with floating-point safe rounding.
-- **Smart Undo / Confirm Zero**: Tap `0 (OUT)` on an untouched item to confirm out-of-stock, tap `−step` to undo exact taps, or hold to clear the item.
+- **Smart Undo / Confirm Zero**: Tap `0 (OUT)` on an untouched item to confirm out-of-stock, tap `−step` to undo exact taps (undoing the last one returns the item to *not counted*), or hold to clear the item.
+- **Shared Button Steps**: A changed `+Main` / `+Alt` step is saved to the sheet immediately, so every phone gets it; offline changes wait on the phone and sync later.
 - **Live Formula Grouping**: Automatically groups repeated taps into readable formulas (e.g. `2×12 + 0.5` → `=2*12+0.5` for Google Sheets).
-- **Review & Webhook Export**: Review all items, jump directly to any row, copy JSON, or POST to a Google Apps Script webhook.
+- **Review & Submit Summary**: Review all items, then see a plain summary before submitting (counted / kept / out / not counted, biggest drops since last week, and uncounted items you can tap to go count). Raw JSON sits behind *Technical details*.
+- **Safe Across Days**: Reopening the app on a new day starts a fresh count (even offline), and Apps Script always names the tab by its own date, so last week's tab can't be overwritten.
 - **Zero-Build Offline PWA**: Pure CSS design system + native ES Modules + Service Worker configured with relative paths for GitHub Pages.
 
 ## Project Structure
@@ -66,7 +67,6 @@ Then open `http://localhost:8000` in your browser.
 | --- | --- |
 | `↑`, `+`, `=`, `Space` | Primary increment |
 | `S` | Secondary increment |
-| `H`, `.` | Add `+0.5` |
 | `↓`, `-`, `Backspace` | Undo / Confirm `0 (OUT)` |
 | `→`, `Enter` | Next / Keep last week |
 | `←` | Previous item |

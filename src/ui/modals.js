@@ -1,9 +1,13 @@
+import { getEntryTotal } from '../core/formula.js';
+import { formatNum } from '../core/math.js';
 import {
+  getEntry,
   getItems,
   markSubmittedToday,
   markTodaySheetExists,
   resetAllCounts,
   state,
+  todaySheetName,
 } from '../core/state.js';
 import { sfx } from '../services/audio.js';
 import { isSheetConfigured } from '../services/config.js';
@@ -14,7 +18,99 @@ import { buildWebhookPayload, submitWebhookPayload } from '../services/webhook.j
  * retryable error handling, preserved partial progress & Open Sheet button)
  * plus Reset Counts confirmation modal.
  */
-export function createModals(dom, { onResetComplete, onSubmitComplete, showToast }) {
+/**
+ * Plain-language summary of what a submit will write: totals by status, what's out,
+ * what dropped most since last week, and what's still uncounted (tap to jump there).
+ */
+function renderSubmitSummary(container, payload, { onJumpToItem }) {
+  const items = getItems();
+  const groups = { counted: [], kept: [], out: [], blank: [] };
+  const drops = [];
+
+  items.forEach((item, idx) => {
+    const entry = getEntry(item.id);
+    if (!entry.touched) {
+      groups.blank.push({ item, idx });
+      return;
+    }
+    const total = getEntryTotal(entry);
+    if (total === 0) groups.out.push({ item, idx });
+    else if (entry.keptPrev) groups.kept.push({ item, idx });
+    else groups.counted.push({ item, idx });
+    if (item.prev > 0 && total < item.prev) {
+      drops.push({ item, idx, total, diff: item.prev - total, pct: (item.prev - total) / item.prev });
+    }
+  });
+  drops.sort((a, b) => b.pct - a.pct);
+
+  container.textContent = '';
+
+  const stats = document.createElement('div');
+  stats.className = 'summary-stats';
+  [
+    ['Counted', groups.counted.length, 'counted'],
+    ['Kept from last week', groups.kept.length, 'kept'],
+    ['Out of stock', groups.out.length, 'out'],
+    ['Not counted', groups.blank.length, 'blank'],
+  ].forEach(([label, n, mod]) => {
+    const tile = document.createElement('div');
+    tile.className = `summary-tile summary-tile--${mod}`;
+    const num = document.createElement('div');
+    num.className = 'summary-tile__num tabular-nums';
+    num.textContent = String(n);
+    const lab = document.createElement('div');
+    lab.className = 'summary-tile__label';
+    lab.textContent = label;
+    tile.append(num, lab);
+    stats.appendChild(tile);
+  });
+  container.appendChild(stats);
+
+  function section(title, note, rows, renderRight) {
+    if (!rows.length) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'summary-section';
+    const h = document.createElement('div');
+    h.className = 'summary-section__title';
+    h.textContent = title;
+    wrap.appendChild(h);
+    if (note) {
+      const p = document.createElement('div');
+      p.className = 'summary-section__note';
+      p.textContent = note;
+      wrap.appendChild(p);
+    }
+    rows.forEach((r) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'hw-btn summary-row';
+      const name = document.createElement('span');
+      name.className = 'summary-row__name truncate';
+      name.textContent = r.item.name;
+      const right = document.createElement('span');
+      right.className = 'summary-row__val tabular-nums';
+      right.textContent = renderRight(r);
+      btn.append(name, right);
+      btn.addEventListener('click', () => onJumpToItem(r.idx));
+      wrap.appendChild(btn);
+    });
+    container.appendChild(wrap);
+  }
+
+  section('Out of stock', '', groups.out, () => '0');
+  section('Down the most since last week', '', drops.slice(0, 5),
+    (r) => `${formatNum(r.item.prev)} → ${formatNum(r.total)}`);
+  section(
+    'Not counted yet',
+    payload.clearItems.length
+      ? `Left blank. ${payload.clearItems.length} already saved today will be cleared. Tap one to count it.`
+      : 'These will be left blank. Tap one to go count it.',
+    groups.blank,
+    (r) => `last ${formatNum(r.item.prev)}`,
+  );
+}
+
+export function createModals(dom, { onResetComplete, onSubmitComplete, onJumpToItem, showToast }) {
   let latestPayload = null;
   let isSubmitting = false;
   let needsOverrideConfirm = false;
@@ -38,7 +134,7 @@ export function createModals(dom, { onResetComplete, onSubmitComplete, showToast
     if (needsOverrideConfirm && configured) {
       dom.webhookHeading.textContent = 'Resubmit Today\'s Sheet?';
       dom.webhookOverrideWarn.textContent =
-        `${sheetName} already exists for today. Resubmitting will override today's counts in-place (your prior week's sheet stays unchanged).`;
+        `${sheetName} was already saved today. This updates the items below in place; anything a teammate saved today that you didn't change stays as-is.`;
       dom.webhookOverrideWarn.classList.remove('hidden');
       dom.sendWebhookLabel.textContent = `Override ${sheetName}`;
     } else {
@@ -96,14 +192,17 @@ export function createModals(dom, { onResetComplete, onSubmitComplete, showToast
     const items = getItems();
     const configured = isSheetConfigured();
     latestPayload = buildWebhookPayload();
-    needsOverrideConfirm = configured && Boolean(state.todaySheetExists);
+    // Only "resubmit" when the tab we know about really is today's
+    needsOverrideConfirm = configured && Boolean(state.todaySheetExists)
+      && state.todaySheetName === todaySheetName();
 
     setError('');
     showPreviewMode();
     applyOverridePromptState(latestPayload.sheetName, configured);
 
     const untouchedCount = items.length - latestPayload.items.length;
-    if (latestPayload.items.length === 0) {
+    const hasChanges = latestPayload.items.length > 0 || latestPayload.clearItems.length > 0;
+    if (!hasChanges) {
       dom.webhookSubtitle.textContent = 'Confirm at least 1 item before submitting';
     } else if (untouchedCount > 0) {
       dom.webhookSubtitle.textContent = `${latestPayload.items.length} of ${items.length} items → ${latestPayload.sheetName} (${untouchedCount} blank)`;
@@ -115,7 +214,13 @@ export function createModals(dom, { onResetComplete, onSubmitComplete, showToast
       ? 'POST Apps Script Web App'
       : 'DEMO MODE (not connected)';
     dom.webhookJsonCode.textContent = JSON.stringify(latestPayload, null, 2);
-    dom.btnSendWebhook.disabled = latestPayload.items.length === 0;
+    renderSubmitSummary(dom.submitSummary, latestPayload, {
+      onJumpToItem: (idx) => {
+        closeWebhook();
+        if (onJumpToItem) onJumpToItem(idx);
+      },
+    });
+    dom.btnSendWebhook.disabled = !hasChanges;
     dom.sendWebhookSpinner.classList.add('hidden');
     dom.webhookModal.classList.remove('hidden');
   }
@@ -148,7 +253,8 @@ export function createModals(dom, { onResetComplete, onSubmitComplete, showToast
   }
 
   async function handleSendWebhook() {
-    if (!latestPayload || latestPayload.items.length === 0 || isSubmitting) return;
+    if (!latestPayload || isSubmitting) return;
+    if (latestPayload.items.length === 0 && latestPayload.clearItems.length === 0) return;
 
     const configured = isSheetConfigured();
     const totalItems = getItems().length;
@@ -181,6 +287,8 @@ export function createModals(dom, { onResetComplete, onSubmitComplete, showToast
       markSubmittedToday({
         sheetName: result.sheetName,
         sheetUrl: result.sheetUrl,
+        submittedIds: latestPayload.items.map((it) => it.id),
+        clearedIds: latestPayload.clearItems.map((it) => it.id),
       });
 
       sfx.nextOrKeep();

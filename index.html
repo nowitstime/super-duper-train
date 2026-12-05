@@ -106,7 +106,7 @@
     <!-- ==================== ZONE 2: MIDDLE ~48% ACTION PAD ==================== -->
     <section class="zone-pad" aria-label="Counter action pad">
 
-      <!-- Left Column (~42%, 3 stacked buttons: Secondary, +0.5, Undo/Minus) -->
+      <!-- Left Column (~42%, 2 stacked buttons: Secondary, Undo/Minus) -->
       <div class="pad-left-col">
 
         <!-- Top-Left: Secondary Increment Button (+{secondaryStep}) -->
@@ -116,14 +116,6 @@
           </span>
           <span class="pad-btn__hint">HOLD TO CHANGE</span>
           <div id="secondary-hold-bar" class="hold-bar hold-bar--secondary"></div>
-        </button>
-
-        <!-- Middle-Left: Dedicated +0.5 Half-Count Button -->
-        <button id="btn-half" type="button" class="hw-btn pad-btn pad-btn--half">
-          <span class="pad-btn__val pad-btn__val--half tabular-nums">
-            +0.5
-          </span>
-          <span class="pad-btn__hint pad-btn__hint--violet">HALF UNIT</span>
         </button>
 
         <!-- Bottom-Left: Smart Undo / Minus / 0 (OUT) Button -->
@@ -272,15 +264,19 @@
           <div id="webhook-preview-view">
             <div id="webhook-override-warn" class="modal-alert modal-alert--warn hidden" role="status"></div>
             <div id="webhook-error" class="modal-alert modal-alert--error hidden" role="alert"></div>
-            <div class="code-panel">
-              <div class="code-panel__bar">
-                <span id="webhook-endpoint-label" class="code-panel__endpoint">POST /macros/s/.../exec</span>
-                <button id="btn-copy-json" type="button" class="code-panel__copy">
-                  Copy JSON
-                </button>
+            <div id="submit-summary" class="submit-summary"></div>
+            <details class="submit-details">
+              <summary>Technical details</summary>
+              <div class="code-panel">
+                <div class="code-panel__bar">
+                  <span id="webhook-endpoint-label" class="code-panel__endpoint">POST /macros/s/.../exec</span>
+                  <button id="btn-copy-json" type="button" class="code-panel__copy">
+                    Copy JSON
+                  </button>
+                </div>
+                <pre id="webhook-json-code" class="code-panel__pre"></pre>
               </div>
-              <pre id="webhook-json-code" class="code-panel__pre"></pre>
-            </div>
+            </details>
           </div>
 
           <!-- Success State -->
@@ -292,7 +288,7 @@
             </div>
             <h4 id="webhook-success-title" class="submit-success__title">Sheet Created!</h4>
             <p id="webhook-success-desc" class="submit-success__desc">
-              Next week's baseline is now saved and counts have rolled over to 0.
+              Counts saved. They stay loaded today so you can finish and resubmit; tomorrow they become Last week.
             </p>
             <a id="btn-open-created-sheet" href="#" target="_blank" rel="noopener noreferrer" class="hw-btn btn-open-sheet hidden">
               <span id="open-sheet-label">Open Sheet</span>

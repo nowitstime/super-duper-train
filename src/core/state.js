@@ -1,5 +1,5 @@
 import { DEFAULT_ITEMS, STORAGE_KEY } from '../config/defaults.js';
-import { hydrateEntryFromSheet } from './formula.js';
+import { getEntryTotal, hydrateEntryFromSheet } from './formula.js';
 import { roundSafe } from './math.js';
 
 /**
@@ -7,6 +7,16 @@ import { roundSafe } from './math.js';
  */
 export function normalizeItemName(name) {
   return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/**
+ * Today's tab name in the device's local date, e.g. "12/05 Inventory"
+ * (Apps Script computes the same name server-side and always uses its own).
+ */
+export function todaySheetName(date = new Date()) {
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  return `${mm}/${dd} Inventory`;
 }
 
 /**
@@ -37,8 +47,9 @@ export const state = {
   hasDirtyEdits: false,
   currentIndex: 0,
   soundEnabled: true,
-  steps: {},   // keyed by item.id
+  steps: {},   // keyed by item.id — custom steps not yet confirmed saved on the server
   entries: {}, // keyed by item.id
+  sheetFilled: {}, // keyed by item.id — true when today's tab already has a value in that row
 };
 
 export function loadState(storage = globalThis.localStorage) {
@@ -75,6 +86,9 @@ export function loadState(storage = globalThis.localStorage) {
     if (parsed.entries && typeof parsed.entries === 'object') {
       state.entries = parsed.entries;
     }
+    if (parsed.sheetFilled && typeof parsed.sheetFilled === 'object') {
+      state.sheetFilled = parsed.sheetFilled;
+    }
   } catch (err) {
     console.error('Failed to load state from localStorage:', err);
   }
@@ -99,6 +113,7 @@ export function saveState(storage = globalThis.localStorage) {
       soundEnabled: state.soundEnabled,
       steps: state.steps,
       entries: state.entries,
+      sheetFilled: state.sheetFilled,
     };
     storage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
   } catch (err) {
@@ -217,6 +232,7 @@ export function applyLiveCatalog(catalog, { forceDiscardCounts = false } = {}) {
 
   const nextEntries = {};
   const nextSteps = {};
+  const nextSheetFilled = {};
   let hydratedCount = 0;
 
   catalog.items.forEach((item) => {
@@ -235,11 +251,22 @@ export function applyLiveCatalog(catalog, { forceDiscardCounts = false } = {}) {
       nextEntries[item.id] = localEntry;
     }
 
+    // Unsynced custom steps always survive a reload (they're cleared once the server confirms them)
     const matchedStep = oldStepsById[item.id] || oldStepsByName[norm];
-    if (matchedStep && keepLocalEdits) {
+    if (matchedStep) {
       nextSteps[item.id] = matchedStep;
     }
+
+    if (catalog.todaySheetExists && item.todayValue !== null && item.todayValue !== undefined) {
+      nextSheetFilled[item.id] = true;
+    }
   });
+
+  // Counts that came from the sheet and weren't already touched on this device
+  const newFromSheet = catalog.items.filter((item) => {
+    const before = oldEntryById[item.id] || oldEntryByName[normalizeItemName(item.name)];
+    return nextEntries[item.id] && nextEntries[item.id].touched && !(before && before.touched);
+  }).length;
 
   state.items = catalog.items;
   state.isLive = true;
@@ -252,9 +279,11 @@ export function applyLiveCatalog(catalog, { forceDiscardCounts = false } = {}) {
   state.lastSyncedAt = new Date().toISOString();
   state.entries = nextEntries;
   state.steps = nextSteps;
+  state.sheetFilled = nextSheetFilled;
   state.hasDirtyEdits = keepLocalEdits ? state.hasDirtyEdits : false;
 
-  if (keepLocalEdits && currentNameKey) {
+  // Stay on the current item for routine same-day re-syncs; only jump when the sheet brought new counts
+  if (currentNameKey && (keepLocalEdits || (isSameDaySession && newFromSheet === 0))) {
     const foundIdx = state.items.findIndex((it) => normalizeItemName(it.name) === currentNameKey);
     state.currentIndex = foundIdx >= 0 ? foundIdx : Math.min(state.currentIndex, state.items.length - 1);
   } else if (hydratedCount > 0 && hydratedCount < state.items.length) {
@@ -272,6 +301,7 @@ export function applyLiveCatalog(catalog, { forceDiscardCounts = false } = {}) {
     conflict: false,
     count: state.items.length,
     hydratedCount,
+    newFromSheet,
     todaySheetExists: state.todaySheetExists,
     todaySheetName: state.todaySheetName,
     priorSheet: state.priorSheet,
@@ -284,8 +314,8 @@ export function applyLiveCatalog(catalog, { forceDiscardCounts = false } = {}) {
  * prior-week (`prev`) baselines intact so you can resume counting remaining items
  * and override today's tab anytime later the same day.
  */
-export function markSubmittedToday({ sheetName = '', sheetUrl = '' } = {}) {
-  // Bake any custom steps into the item baselines
+export function markSubmittedToday({ sheetName = '', sheetUrl = '', submittedIds = [], clearedIds = [] } = {}) {
+  // Bake any custom steps into the item baselines (the server now has them too)
   state.items = state.items.map((item) => {
     const { primaryStep, secondaryStep } = getItemSteps(item);
     return {
@@ -294,6 +324,10 @@ export function markSubmittedToday({ sheetName = '', sheetUrl = '' } = {}) {
       secondaryStep,
     };
   });
+  state.steps = {};
+
+  submittedIds.forEach((id) => { state.sheetFilled[id] = true; });
+  clearedIds.forEach((id) => { delete state.sheetFilled[id]; });
 
   if (sheetName) {
     state.todaySheetName = sheetName;
@@ -310,6 +344,49 @@ export function markSubmittedToday({ sheetName = '', sheetUrl = '' } = {}) {
 }
 
 /**
+ * Bakes custom steps the server just confirmed into the item baselines and drops them
+ * from the pending list (unless they changed again while the request was in flight).
+ */
+export function markStepsSynced(sentById) {
+  Object.keys(sentById).forEach((id) => {
+    const sent = sentById[id];
+    const current = state.steps[id];
+    if (!current || current.primaryStep !== sent.primaryStep || current.secondaryStep !== sent.secondaryStep) return;
+    state.items = state.items.map((item) => (item.id === id
+      ? { ...item, primaryStep: sent.primaryStep, secondaryStep: sent.secondaryStep }
+      : item));
+    delete state.steps[id];
+  });
+  saveState();
+}
+
+/**
+ * New day, nothing unsaved: start a fresh count locally, even when offline.
+ * Whatever was counted on the old day becomes the new "Last week" baseline, so a phone
+ * left open (or offline) for a week never shows or resubmits last week's counts.
+ * Returns true if a rollover happened.
+ */
+export function rolloverIfNewDay(today = todaySheetName()) {
+  if (!state.isLive || !state.todaySheetName || state.todaySheetName === today) return false;
+  if (state.hasDirtyEdits && hasUnsavedCounts()) return false; // unsubmitted work: let sync warn
+
+  const oldName = state.todaySheetName;
+  state.items = state.items.map((item) => {
+    const entry = state.entries[item.id];
+    return entry && entry.touched ? { ...item, prev: getEntryTotal(entry) } : item;
+  });
+  if (state.todaySheetExists) state.priorSheet = oldName;
+  state.todaySheetName = today;
+  state.todaySheetExists = false;
+  state.entries = {};
+  state.sheetFilled = {};
+  state.hasDirtyEdits = false;
+  state.currentIndex = 0;
+  saveState();
+  return true;
+}
+
+/**
  * Updates todaySheetExists flag (e.g., when POST detects another teammate already created today's tab).
  */
 export function markTodaySheetExists({ sheetName = '', sheetUrl = '' } = {}) {
@@ -323,6 +400,7 @@ export function markTodaySheetExists({ sheetName = '', sheetUrl = '' } = {}) {
  * Switches back to built-in demo items when the user disconnects their sheet.
  */
 export function resetToDemoCatalog() {
+  state.sheetFilled = {};
   state.items = [...DEFAULT_ITEMS];
   state.isLive = false;
   state.todaySheetName = '';
@@ -363,6 +441,10 @@ export function undoOrConfirmZeroCurrent() {
   } else if (entry.stack.length > 0) {
     entry.stack.pop();
     entry.keptPrev = false;
+    // Undoing the only tap(s) means "not counted yet", not "confirmed out of stock"
+    if (entry.stack.length === 0 && entry.base === 0) {
+      state.entries[item.id] = createEmptyEntry();
+    }
   } else if (entry.base > 0) {
     const decStep = entry.base >= primaryStep
       ? primaryStep

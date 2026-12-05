@@ -8,6 +8,8 @@ import {
   getItemSteps,
   loadPrevForCurrent,
   loadState,
+  markStepsSynced,
+  rolloverIfNewDay,
   setCurrentIndex,
   state,
   toggleSound,
@@ -16,6 +18,7 @@ import {
 import { initAudioUnlock, sfx } from './services/audio.js';
 import { fetchLiveCatalog } from './services/catalog.js';
 import { applySetupParamsFromUrl, loadConnectionConfig } from './services/config.js';
+import { postPendingSteps } from './services/webhook.js';
 import { createCardView } from './ui/cardView.js';
 import { queryDom } from './ui/dom.js';
 import { bindTapAndHold } from './ui/gestures.js';
@@ -40,8 +43,22 @@ function bootstrap() {
   const showToast = createToastController(dom);
   const cardView = createCardView(dom);
 
+  // Save changed button steps to the sheet right away; if offline they stay pending
+  // on this phone and go up with the next successful sync or submit.
+  async function syncPendingSteps() {
+    try {
+      const sent = await postPendingSteps();
+      if (sent) markStepsSynced(sent);
+    } catch (err) {
+      console.warn('Step sync deferred:', err);
+    }
+  }
+
   const stepSheet = createStepSheet(dom, {
-    onUpdated: () => cardView.renderCard(false),
+    onUpdated: () => {
+      cardView.renderCard(false);
+      syncPendingSteps();
+    },
     showToast,
   });
 
@@ -65,6 +82,11 @@ function bootstrap() {
 
   modals = createModals(dom, {
     onResetComplete: refreshAllViews,
+    onJumpToItem: (idx) => {
+      setCurrentIndex(idx);
+      if (reviewOverlay.isOpen()) reviewOverlay.close();
+      cardView.renderCard(false);
+    },
     onSubmitComplete: () => {
       if (reviewOverlay.isOpen()) {
         reviewOverlay.close();
@@ -80,9 +102,30 @@ function bootstrap() {
   });
 
   // ---- Background Sync with Google Sheets ----
+  let lastSyncAt = 0;
+  let syncing = false;
+
+  function anyOverlayOpen() {
+    return stepSheet.isOpen() || reviewOverlay.isOpen() || modals.isWebhookOpen()
+      || modals.isResetOpen() || settingsModal.isOpen();
+  }
+
+  // A new day with nothing unsaved starts a fresh count, even with no connection
+  function checkNewDay() {
+    if (rolloverIfNewDay()) {
+      refreshAllViews();
+      showToast('New day — fresh count started');
+      return true;
+    }
+    return false;
+  }
+
   async function syncSheetOnStartup({ announceSuccess = false } = {}) {
     const config = loadConnectionConfig();
-    if (!config.apiUrl) return;
+    checkNewDay();
+    if (!config.apiUrl || syncing) return;
+    syncing = true;
+    lastSyncAt = Date.now();
 
     try {
       const catalog = await fetchLiveCatalog(config);
@@ -95,8 +138,10 @@ function bootstrap() {
       }
 
       refreshAllViews();
-      if (result.hydratedCount > 0) {
-        showToast(`Resumed ${result.hydratedCount} / ${result.count} counts from ${result.todaySheetName}`);
+      syncPendingSteps();
+      // Stay quiet on routine re-syncs; only speak up when something actually changed
+      if (result.newFromSheet > 0) {
+        showToast(`Picked up ${result.newFromSheet} count${result.newFromSheet === 1 ? '' : 's'} from ${result.todaySheetName}`);
       } else if (announceSuccess) {
         showToast(`Synced ${result.count} items (prev: ${result.priorSheet || result.sourceSheet})`);
       }
@@ -105,8 +150,25 @@ function bootstrap() {
       if (announceSuccess) {
         showToast('Saved link — sync failed (check connection or Settings)');
       }
+    } finally {
+      syncing = false;
     }
   }
+
+  // Phones keep installed apps suspended for days: re-check the date and the sheet
+  // whenever the app comes back on screen (not mid-dialog, at most once a minute).
+  function onResume() {
+    if (document.visibilityState !== 'visible') return;
+    const rolled = checkNewDay();
+    if (anyOverlayOpen()) return;
+    if (rolled || Date.now() - lastSyncAt > 60 * 1000) {
+      syncSheetOnStartup();
+    }
+  }
+  document.addEventListener('visibilitychange', onResume);
+  window.addEventListener('pageshow', onResume);
+  window.addEventListener('focus', onResume);
+  setInterval(() => { if (document.visibilityState === 'visible') checkNewDay(); }, 60 * 1000);
 
   // ---- Counting & Navigation Actions ----
   function handlePrimaryTap() {
@@ -120,12 +182,6 @@ function bootstrap() {
     const { secondaryStep } = getItemSteps(getCurrentItem());
     addStepToCurrent(secondaryStep);
     sfx.secondaryTap();
-    cardView.renderCard(true);
-  }
-
-  function handleHalfTap() {
-    addStepToCurrent(0.5);
-    sfx.halfTap();
     cardView.renderCard(true);
   }
 
@@ -171,7 +227,6 @@ function bootstrap() {
   // ---- Event Bindings ----
   bindTapAndHold(dom.btnPrimary, dom.primaryHoldBar, handlePrimaryTap, () => stepSheet.open('primary'));
   bindTapAndHold(dom.btnSecondary, dom.secondaryHoldBar, handleSecondaryTap, () => stepSheet.open('secondary'));
-  dom.btnHalf.addEventListener('click', handleHalfTap);
   bindTapAndHold(dom.btnUndo, dom.undoHoldBar, handleUndoTap, handleClearCurrentItem);
 
   dom.btnLoadPrev.addEventListener('click', handleLoadPrev);
@@ -225,8 +280,6 @@ function bootstrap() {
       handlePrimaryTap();
     } else if (e.key === 's' || e.key === 'S') {
       handleSecondaryTap();
-    } else if (e.key === 'h' || e.key === 'H' || e.key === '.') {
-      handleHalfTap();
     } else if (e.key === 'ArrowDown' || e.key === '-' || e.key === 'Backspace') {
       handleUndoTap();
     } else if (e.key === 'ArrowRight' || e.key === 'Enter') {

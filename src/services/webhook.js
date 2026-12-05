@@ -1,15 +1,15 @@
 import { buildFormulaInfo, getEntryTotal } from '../core/formula.js';
-import { getEntry, getItems, getNormalizedCustomSteps, state } from '../core/state.js';
+import {
+  getEntry,
+  getItems,
+  getNormalizedCustomSteps,
+  normalizeItemName,
+  state,
+  todaySheetName,
+} from '../core/state.js';
 import { loadConnectionConfig } from './config.js';
 
-/**
- * Formats today's local date as "MM/DD Inventory" (e.g. "12/05 Inventory").
- */
-export function formatWeeklySheetName(date = new Date()) {
-  const mm = String(date.getMonth() + 1).padStart(2, '0');
-  const dd = String(date.getDate()).padStart(2, '0');
-  return `${mm}/${dd} Inventory`;
-}
+export { todaySheetName as formatWeeklySheetName };
 
 /**
  * Builds the Google Apps Script POST payload for all confirmed items and shared steps.
@@ -23,6 +23,7 @@ export function buildWebhookPayload() {
       const formulaInfo = buildFormulaInfo(entry);
 
       return {
+        id: item.id,
         row: item.row,
         name: item.name,
         value: formulaInfo.sheetValue,
@@ -30,12 +31,49 @@ export function buildWebhookPayload() {
       };
     });
 
+  // Items that have a value on today's tab but were cleared on this device since
+  const clearItems = getItems()
+    .filter((item) => !getEntry(item.id).touched && state.sheetFilled[item.id])
+    .map((item) => ({ id: item.id, row: item.row, name: item.name }));
+
   return {
     timestamp: new Date().toISOString(),
-    sheetName: state.todaySheetName || formatWeeklySheetName(),
+    // Informational only: Apps Script always writes to today's tab by its own clock
+    sheetName: todaySheetName(),
     items,
+    clearItems,
     steps: getNormalizedCustomSteps(),
   };
+}
+
+/**
+ * Saves pending custom button steps to Apps Script right away (no sheet changes).
+ * Returns the steps that were sent, keyed by item id, or null if nothing was sent.
+ */
+export async function postPendingSteps() {
+  const { apiUrl, secretKey } = loadConnectionConfig();
+  const ids = Object.keys(state.steps);
+  if (!apiUrl || ids.length === 0) return null;
+
+  const sentById = {};
+  const steps = {};
+  getItems().forEach((item) => {
+    const s = state.steps[item.id];
+    if (!s) return;
+    sentById[item.id] = { primaryStep: s.primaryStep, secondaryStep: s.secondaryStep };
+    steps[normalizeItemName(item.name)] = sentById[item.id];
+  });
+  if (!Object.keys(steps).length) return null;
+
+  const response = await fetch(apiUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'follow',
+    body: JSON.stringify({ ...(secretKey ? { key: secretKey } : {}), action: 'saveSteps', steps }),
+  });
+  const data = await response.json();
+  if (!data || data.ok !== true) throw new Error((data && data.error) || 'Could not save steps.');
+  return sentById;
 }
 
 /**
@@ -56,7 +94,7 @@ export async function submitWebhookPayload(payload, { overwriteIfExists = false 
       ok: true,
       exists: false,
       updated: overwriteIfExists,
-      sheetName: payload.sheetName || formatWeeklySheetName(),
+      sheetName: payload.sheetName || todaySheetName(),
       sheetUrl: '',
       updatedCount: payload.items.length,
     };
