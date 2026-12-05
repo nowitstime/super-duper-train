@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#09090b" />
+  <meta name="description" content="One-handed OLED supply inventory tally clicker PWA with customizable step increments and formula export." />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Supply Tally" />
+
+  <title>Supply Tally — One-Handed Inventory Clicker</title>
+
+  <!-- PWA Manifest & Icons (relative paths for GitHub Pages subpath compatibility) -->
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./assets/icons/favicon.svg" />
+  <link rel="apple-touch-icon" href="./assets/icons/icon-192.png" />
+
+  <!-- Optional progressive-enhancement fonts (falls back cleanly to system-ui / ui-monospace offline) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet" />
+
+  <!-- Pure CSS Design System -->
+  <link rel="stylesheet" href="./styles/tokens.css" />
+  <link rel="stylesheet" href="./styles/base.css" />
+  <link rel="stylesheet" href="./styles/layout.css" />
+  <link rel="stylesheet" href="./styles/components.css" />
+</head>
+<body>
+
+  <!-- ==================== LOCKED 100dvh HANDHELD COUNTER SHELL ==================== -->
+  <main id="app-shell" class="app-shell">
+
+    <!-- ==================== ULTRA-THIN TOP EDGE PROGRESS BAR ==================== -->
+    <div class="top-progress" aria-hidden="true">
+      <div id="top-progress-bar" class="top-progress__fill"></div>
+    </div>
+
+    <!-- ==================== ZONE 1: TOP ~32% READOUT ZONE ==================== -->
+    <section class="zone-readout" aria-label="Current item readout">
+
+      <!-- Compact Top Bar: Category Badge, Sound Toggle, Item Progress Pill -->
+      <header class="top-bar">
+        <span id="category-badge" class="category-badge">
+          Birthday Party
+        </span>
+
+        <div class="top-bar__actions">
+          <!-- Sound On/Off Toggle -->
+          <button id="btn-sound-toggle" type="button" aria-label="Toggle sound and haptics" class="hw-btn top-pill-btn sound-btn">
+            <svg id="icon-sound-on" class="icon-xs" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+            </svg>
+            <svg id="icon-sound-off" class="icon-xs hidden" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15zM17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" />
+            </svg>
+            <span id="sound-label" class="sound-btn__label">SFX</span>
+          </button>
+
+          <!-- Item Progress Pill -> Opens Review & Submit Overlay -->
+          <button id="btn-progress-pill" type="button" aria-label="Open inventory review list" class="hw-btn top-pill-btn progress-pill-btn">
+            <span id="header-progress-text">1 / 9</span>
+            <svg class="icon-xs progress-pill-btn__icon" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h10" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Center Readout: Item Name, Subtitle, Giant Count, Live Formula -->
+      <div class="readout-center">
+        <h1 id="item-name" class="item-name">
+          Bottled Water
+        </h1>
+        <p id="item-subtitle" class="item-subtitle">
+          Row 12 • Main +24 / Alt +1
+        </p>
+
+        <!-- Giant Count Readout -->
+        <div id="count-display" class="count-display tabular-nums" aria-live="polite">
+          0
+        </div>
+
+        <!-- Live Formula Breakdown / Status Subtitle -->
+        <p id="formula-line" class="formula-line formula-line--idle">
+          Tap to count from 0
+        </p>
+      </div>
+
+      <!-- Compact One-Tap "Last month: {prev}" Pill -->
+      <div class="readout-prev-wrap">
+        <button id="btn-load-prev" type="button" class="hw-btn prev-pill-btn">
+          <span class="prev-pill-btn__dot" aria-hidden="true"></span>
+          <span id="prev-pill-text">Last month: <strong>72</strong></span>
+          <span class="prev-pill-btn__cta">Tap to load</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- ==================== ZONE 2: MIDDLE ~48% ACTION PAD ==================== -->
+    <section class="zone-pad" aria-label="Counter action pad">
+
+      <!-- Left Column (~42%, 3 stacked buttons: Secondary, +0.5, Undo/Minus) -->
+      <div class="pad-left-col">
+
+        <!-- Top-Left: Secondary Increment Button (+{secondaryStep}) -->
+        <button id="btn-secondary" type="button" class="hw-btn pad-btn pad-btn--secondary">
+          <span id="secondary-btn-value" class="pad-btn__val pad-btn__val--secondary tabular-nums">
+            +1
+          </span>
+          <span class="pad-btn__hint">HOLD TO CHANGE</span>
+          <div id="secondary-hold-bar" class="hold-bar hold-bar--secondary"></div>
+        </button>
+
+        <!-- Middle-Left: Dedicated +0.5 Half-Count Button -->
+        <button id="btn-half" type="button" class="hw-btn pad-btn pad-btn--half">
+          <span class="pad-btn__val pad-btn__val--half tabular-nums">
+            +0.5
+          </span>
+          <span class="pad-btn__hint pad-btn__hint--violet">HALF UNIT</span>
+        </button>
+
+        <!-- Bottom-Left: Smart Undo / Minus / 0 (OUT) Button -->
+        <button id="btn-undo" type="button" class="hw-btn pad-btn pad-btn--undo">
+          <span id="undo-btn-value" class="pad-btn__val pad-btn__val--undo-out tabular-nums">
+            0 (OUT)
+          </span>
+          <span id="undo-btn-hint" class="pad-btn__hint">CONFIRM ZERO</span>
+          <div id="undo-hold-bar" class="hold-bar hold-bar--undo"></div>
+        </button>
+
+      </div>
+
+      <!-- Right Column (~58%, full height): Main Primary Increment Button (+{primaryStep}) -->
+      <button id="btn-primary" type="button" class="hw-btn pad-btn pad-btn--primary">
+        <span id="primary-btn-value" class="pad-btn__val pad-btn__val--primary tabular-nums">
+          +24
+        </span>
+        <span class="pad-btn__hint pad-btn__hint--primary">HOLD TO CHANGE</span>
+        <div id="primary-hold-bar" class="hold-bar hold-bar--primary"></div>
+      </button>
+
+    </section>
+
+    <!-- ==================== ZONE 3: BOTTOM ~20% ASYMMETRIC NAVIGATION ==================== -->
+    <section class="zone-nav" aria-label="Item navigation">
+
+      <!-- Left (~30%): ← Prev -->
+      <button id="btn-prev" type="button" class="hw-btn nav-btn nav-btn--prev">
+        <svg class="icon-md" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
+        </svg>
+        <span class="nav-btn__prev-label">Prev</span>
+      </button>
+
+      <!-- Right (~70%): Smart Next / Keep {prev} → -->
+      <button id="btn-next" type="button" class="hw-btn nav-btn nav-btn--next nav-btn--next-idle">
+        <span id="next-btn-label">Keep 72</span>
+        <svg class="icon-md" fill="none" stroke="currentColor" stroke-width="2.6" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" />
+        </svg>
+      </button>
+
+    </section>
+
+    <!-- ==================== OVERLAY 1: BOTTOM-SHEET STEP PICKER ==================== -->
+    <div id="step-sheet" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="step-sheet-item-name">
+      <div id="step-sheet-backdrop-hit" class="sheet-backdrop__hit"></div>
+      <div class="sheet-panel">
+        <div class="sheet-header">
+          <div>
+            <p id="step-sheet-role" class="sheet-role sheet-role--primary">
+              Main Button Increment
+            </p>
+            <h2 id="step-sheet-item-name" class="sheet-title">
+              Bottled Water
+            </h2>
+          </div>
+          <button id="btn-close-step-sheet" type="button" aria-label="Close step picker" class="hw-btn icon-close-btn">
+            <svg class="icon-md" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <!-- Preset Chips -->
+        <div id="step-preset-grid" class="step-preset-grid"></div>
+
+        <!-- Custom Numeric Input (supports decimals like 0.25 or 0.5) + Save -->
+        <div class="step-custom-row">
+          <div class="step-input-wrap">
+            <span class="step-input-prefix" aria-hidden="true">+</span>
+            <input
+              id="step-custom-input"
+              type="number"
+              inputmode="decimal"
+              step="any"
+              min="0.01"
+              max="9999"
+              placeholder="Custom (e.g. 0.25)"
+              class="step-custom-input"
+              aria-label="Custom increment value"
+            />
+          </div>
+          <button id="btn-save-custom-step" type="button" class="hw-btn btn-primary-solid">
+            Save Step
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== OVERLAY 2: REVIEW & SUBMIT OVERLAY ==================== -->
+    <div id="review-overlay" class="review-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="review-heading">
+      <div class="review-header">
+        <div>
+          <h2 id="review-heading" class="review-title">Review Inventory</h2>
+          <p id="review-subtitle" class="review-subtitle">0 / 9 items confirmed</p>
+        </div>
+        <button id="btn-close-review" type="button" class="hw-btn btn-back">
+          Back
+        </button>
+      </div>
+
+      <!-- Scrollable List of Items -->
+      <div id="review-list" class="review-list no-scrollbar"></div>
+
+      <!-- Footer Actions -->
+      <div class="review-footer">
+        <button id="btn-open-webhook" type="button" class="hw-btn btn-submit-full">
+          <svg class="icon-sm" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+          </svg>
+          <span>Submit &amp; Email Sheet</span>
+        </button>
+        <button id="btn-open-reset" type="button" class="hw-btn btn-reset-full">
+          Reset Counts
+        </button>
+      </div>
+    </div>
+
+    <!-- ==================== OVERLAY 3: WEBHOOK JSON PAYLOAD MODAL ==================== -->
+    <div id="webhook-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="webhook-heading">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <h3 id="webhook-heading" class="modal-title">Apps Script Webhook</h3>
+            <p id="webhook-subtitle" class="modal-subtitle">Ready to POST to Google Sheets</p>
+          </div>
+          <button id="btn-close-webhook" type="button" aria-label="Close webhook modal" class="hw-btn icon-close-btn">
+            <svg class="icon-md" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="modal-body no-scrollbar">
+          <div class="code-panel">
+            <div class="code-panel__bar">
+              <span class="code-panel__endpoint">POST /macros/s/.../exec</span>
+              <button id="btn-copy-json" type="button" class="code-panel__copy">
+                Copy JSON
+              </button>
+            </div>
+            <pre id="webhook-json-code" class="code-panel__pre"></pre>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button id="btn-cancel-webhook" type="button" class="hw-btn btn-cancel">
+            Cancel
+          </button>
+          <button id="btn-send-webhook" type="button" class="hw-btn btn-send">
+            <span id="send-webhook-label">Send &amp; Email Sheet</span>
+            <svg id="send-webhook-spinner" class="hidden animate-spin icon-sm" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+              <circle opacity="0.25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+              <path opacity="0.75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== OVERLAY 4: RESET COUNTS CONFIRMATION MODAL ==================== -->
+    <div id="reset-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="reset-heading">
+      <div class="modal-card modal-card--compact">
+        <div>
+          <h3 id="reset-heading" class="modal-title">Reset All Counts?</h3>
+          <p class="modal-desc">
+            Resets all item counts back to untouched 0. Your customized per-item Main &amp; Secondary button steps will stay saved.
+          </p>
+        </div>
+        <div class="modal-actions-row">
+          <button id="btn-cancel-reset" type="button" class="hw-btn btn-cancel btn-cancel--oled">
+            Cancel
+          </button>
+          <button id="btn-confirm-reset" type="button" class="hw-btn btn-danger">
+            Reset Counts
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== TOAST NOTIFICATION ==================== -->
+    <div id="toast" class="toast" role="status" aria-live="polite">
+      <div class="toast__pill">
+        <span class="toast__dot" aria-hidden="true"></span>
+        <span id="toast-text" class="truncate">Saved</span>
+      </div>
+    </div>
+
+  </main>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
